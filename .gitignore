@@ -9,3 +9,7 @@ wheels/
 # Virtual environments
 .venv
 *.DS_Store
+logs/
+graphify-out/
+.pytest_cache/
+.vscode/

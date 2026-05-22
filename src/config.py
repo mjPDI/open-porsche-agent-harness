@@ -1,0 +1,99 @@
+"""
+Service configuration — loads from config.yml at project root.
+
+All service-wide settings live in config.yml and are exposed here
+as a typed dataclass. Environment variables can override any value
+(e.g. LOG_LEVEL=DEBUG overrides logging.level).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config.yml"
+
+
+@dataclass
+class LoggingConfig:
+    level: str = "INFO"
+    dir: str = "logs"
+    rotation_hours: int = 24
+    retention_count: int = 7
+    console: bool = True
+
+    @property
+    def log_dir(self) -> Path:
+        """Resolve the log directory relative to the project root."""
+        path = Path(self.dir)
+        if not path.is_absolute():
+            path = PROJECT_ROOT / path
+        return path
+
+
+@dataclass
+class ModelConfig:
+    default: str = "claude-opus-4-20250514"
+
+
+@dataclass
+class ServiceConfig:
+    logging: LoggingConfig = field(default_factory=LoggingConfig)
+    model: ModelConfig = field(default_factory=ModelConfig)
+
+
+def load_config(path: Path | None = None) -> ServiceConfig:
+    """Load configuration from a YAML file.
+
+    Falls back to defaults if the file doesn't exist.
+    Environment variables override YAML values:
+        - LOG_LEVEL → logging.level
+        - LOG_DIR → logging.dir
+        - LOG_ROTATION_HOURS → logging.rotation_hours
+        - LOG_RETENTION_COUNT → logging.retention_count
+        - LOG_CONSOLE → logging.console
+        - DEFAULT_MODEL → model.default
+    """
+    import os
+
+    config_path = path or DEFAULT_CONFIG_PATH
+    raw: dict[str, Any] = {}
+
+    if config_path.exists():
+        with open(config_path, encoding="utf-8") as f:
+            raw = yaml.safe_load(f) or {}
+
+    # Build logging config
+    log_raw = raw.get("logging", {})
+    logging_config = LoggingConfig(
+        level=(os.environ.get("LOG_LEVEL") or log_raw.get("level") or "INFO").upper(),
+        dir=os.environ.get("LOG_DIR") or log_raw.get("dir") or "logs",
+        rotation_hours=int(
+            os.environ.get("LOG_ROTATION_HOURS") or log_raw.get("rotation_hours") or 24
+        ),
+        retention_count=int(
+            os.environ.get("LOG_RETENTION_COUNT") or log_raw.get("retention_count") or 7
+        ),
+        console=_parse_bool(
+            os.environ.get("LOG_CONSOLE") or str(log_raw.get("console", True))
+        ),
+    )
+
+    # Build model config
+    model_raw = raw.get("model", {})
+    model_config = ModelConfig(
+        default=os.environ.get("DEFAULT_MODEL")
+        or model_raw.get("default")
+        or "claude-opus-4-20250514",
+    )
+
+    return ServiceConfig(logging=logging_config, model=model_config)
+
+
+def _parse_bool(value: str) -> bool:
+    """Parse a string to bool (for env var overrides)."""
+    return value.lower() in ("true", "1", "yes")
