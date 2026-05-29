@@ -278,3 +278,69 @@ Alternative: human replies "only create the first two" →
 7. New routes — `/approve`, `/reject`, `/hooks/{source}`
 8. Config changes — `channel` and `approval` sections
 9. Tests for each layer
+
+---
+
+## Integration tests
+
+These tests run against the full FastAPI app with litellm mocked (same pattern as `tests/integration/test_threads.py`). They codify the Phase 1B contract and should be written before or alongside each feature.
+
+### Channel adapter integration
+
+| Test | What it verifies |
+|------|------------------|
+| `test_adapter_receives_outbound_on_completed_message` | When a `MessageEvent` completes, `adapter.send()` is called with the thread ID and response content |
+| `test_adapter_silent_on_completed_cron` | When a `CronResultEvent` completes and `message` is the only entry in `respond_to`, `adapter.send()` is NOT called |
+| `test_adapter_sends_on_interrupted` | When `run_event` returns INTERRUPTED, adapter sends the interruption notice |
+| `test_adapter_sends_on_error` | When `run_event` returns ERROR, adapter sends a user-friendly error message |
+| `test_adapter_sends_on_exception` | When `run_event` raises an exception, adapter sends an error message |
+| `test_no_adapter_still_works` | When `ThreadManager` has no adapter (`adapter=None`), everything works as before — no outbound calls, no crashes |
+
+### Thread metadata
+
+| Test | What it verifies |
+|------|------------------|
+| `test_thread_metadata_defaults_empty` | New threads have `metadata = {}` |
+| `test_thread_metadata_preserved_across_events` | Metadata set on a thread persists through multiple event processing cycles |
+
+### Approval flow — routes
+
+| Test | What it verifies |
+|------|------------------|
+| `test_approve_endpoint_returns_200` | `POST /threads/{id}/approve` returns 200 for a valid thread |
+| `test_reject_endpoint_returns_200` | `POST /threads/{id}/reject` returns 200 for a valid thread |
+| `test_approve_nonexistent_thread_404` | `POST /threads/fake/approve` returns 404 |
+| `test_reject_nonexistent_thread_404` | `POST /threads/fake/reject` returns 404 |
+
+### Approval flow — behavior
+
+| Test | What it verifies |
+|------|------------------|
+| `test_require_action_pauses_thread` | When `run_event` returns tool calls that match a `require` action, thread state transitions to `AWAITING_APPROVAL` and tool calls are NOT executed |
+| `test_approve_executes_pending_calls` | After approval (via API), held tool calls are executed and thread returns to ACTIVE |
+| `test_reject_discards_pending_calls` | After rejection (via API), held tool calls are discarded and thread returns to ACTIVE |
+| `test_message_yes_approves` | A `MessageEvent` with content `"yes"` (case-insensitive) while AWAITING_APPROVAL triggers execution of pending calls |
+| `test_message_yes_case_insensitive` | `"YES"`, `"Yes"`, `"yEs"` all count as approval |
+| `test_message_other_rejects_and_starts_new_turn` | A `MessageEvent` with any content other than `"yes"` discards pending calls and processes the message as a new `run_event` turn |
+| `test_approval_timeout_auto_rejects` | If no approval arrives within `timeout_seconds`, pending calls are discarded and adapter is notified |
+| `test_mixed_approval_levels_holds_entire_batch` | If a batch of tool calls contains one `require` and one `none`, the entire batch is held |
+| `test_none_action_executes_immediately` | Tool calls matching a `none` action execute without pausing |
+| `test_notify_action_executes_and_notifies` | Tool calls matching a `notify` action execute immediately and adapter posts what was done |
+
+### Approval flow — thread state
+
+| Test | What it verifies |
+|------|------------------|
+| `test_thread_state_active_by_default` | New threads start in `ACTIVE` state |
+| `test_thread_state_transitions_to_awaiting` | Thread state changes to `AWAITING_APPROVAL` when approval is required |
+| `test_thread_state_returns_to_active_after_approve` | State goes back to `ACTIVE` after approval |
+| `test_thread_state_returns_to_active_after_reject` | State goes back to `ACTIVE` after rejection |
+| `test_thread_state_returns_to_active_after_timeout` | State goes back to `ACTIVE` after timeout |
+
+### Webhook ingress
+
+| Test | What it verifies |
+|------|------------------|
+| `test_webhook_creates_thread_and_processes` | `POST /hooks/transcriber` with a payload creates a new thread and processes a `CronResultEvent` |
+| `test_webhook_unknown_source_accepted` | `POST /hooks/unknown-thing` still works — source is just metadata |
+| `test_webhook_response_includes_thread_id` | Webhook response contains the thread ID so the caller can track it |

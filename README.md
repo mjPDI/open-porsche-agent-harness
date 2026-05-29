@@ -60,9 +60,48 @@ These blend naturally — a conversation can shift between patterns at any time.
 - **[Project Plan](.agents/docs/PLAN.md)** — Full architecture, design decisions, and development phases
 - **[Slide Deck](.agents/docs/open-porsche-runner-deck.html)** — Presentation for team discussions (open in browser)
 
+## Getting Started
+
+### Prerequisites
+
+- Python 3.14+
+- [uv](https://docs.astral.sh/uv/) package manager
+- Node.js (for copilot-api, optional)
+
+### Install
+
+```bash
+uv sync
+```
+
+### Run the server
+
+```bash
+# With copilot-api subprocess:
+uv run uvicorn src.main:app --reload
+
+# Without copilot-api (skip if not built):
+SKIP_COPILOT_API=1 uv run uvicorn src.main:app --reload
+```
+
+The API is available at `http://localhost:8000`. Try `GET /` for a health check.
+
+### Run tests
+
+```bash
+# All tests:
+uv run pytest -v
+
+# Specific test file:
+uv run pytest tests/test_drain_queue.py -v
+
+# Integration tests only:
+uv run pytest tests/integration/ -v
+```
+
 ## Status
 
-🏗️ **Ideation & planning phase.** We're finalizing architecture and building the Phase 1 foundation: Slack bot, conversation model, skill loader, and the meeting-to-jira workflow.
+🏗️ **Phase 1 — Foundation built.** Core agent loop, thread management, event system, API routes, config, and logging are implemented and tested. Next up: Slack integration, webhook ingress, and approval flow ([Phase 1B plan](.agents/docs/PHASE_1B_PLAN.md)).
 
 ## License
 
