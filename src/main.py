@@ -8,7 +8,7 @@ import structlog
 from fastapi import FastAPI
 
 from .logger import setup_logging
-from .routes import router
+from .routes import hooks_router, router
 from .thread import ThreadManager
 
 logger = structlog.get_logger()
@@ -67,6 +67,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 app.include_router(router)
+app.include_router(hooks_router)
 
 
 @app.get("/")

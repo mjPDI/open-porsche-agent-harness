@@ -25,6 +25,7 @@ SYSTEM_PROMPTS: dict[EventType, str] = {
         "Triage the alert by severity, summarize what happened, and "
         "recommend any immediate actions."
     ),
+    EventType.APPROVAL: "This is an approval event. No action needed.",
 }
 
 
@@ -50,3 +51,5 @@ def format_event_as_system_instruction(event: Event) -> str:
             return f"**Error:** {event.data['error']}\n**Context:** {ctx}"
         case EventType.SYSTEM_ALERT:
             return f"**[{event.data['severity'].upper()}]** {event.data['alert']}"
+        case EventType.APPROVAL:
+            return "Approval event received. No LLM processing required."

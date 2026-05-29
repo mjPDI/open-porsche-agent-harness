@@ -16,6 +16,7 @@ from typing import Any, cast
 import litellm
 from litellm import ModelResponse
 
+from .config import ApprovalConfig
 from .events import Event
 from .prompts import SYSTEM_PROMPTS, format_event_as_system_instruction
 from .tools import execute_system_tool_call, get_litellm_tools
@@ -46,6 +47,7 @@ class RunStatus(StrEnum):
     COMPLETED = auto()  # agent finished cleanly with a text response
     INTERRUPTED = auto()  # hit the hard limit mid-tool-call
     ERROR = auto()  # an exception occurred
+    AWAITING_APPROVAL = auto()  # tool calls require approval before execution
 
 
 @dataclass
@@ -57,6 +59,19 @@ class RunResult:
     event: Event
     steps_taken: int
     pending_tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    notify_actions: list[str] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Approval helpers
+# ---------------------------------------------------------------------------
+
+
+def _get_approval_level(tool_name: str, approval_config: ApprovalConfig | None) -> str:
+    """Return the approval level for a tool call: 'none', 'notify', or 'require'."""
+    if approval_config is None:
+        return "none"
+    return approval_config.actions.get(tool_name, approval_config.default)
 
 
 # ---------------------------------------------------------------------------
@@ -69,6 +84,7 @@ async def run_event(
     event: Event,
     *,
     model: str = DEFAULT_MODEL,
+    approval_config: Any = None,  # ApprovalConfig from config.py
 ) -> RunResult:
     """Process a single event through the full invocation loop.
 
@@ -85,6 +101,7 @@ async def run_event(
     tools = get_litellm_tools()
 
     soft_limit_injected = False
+    notify_actions: list[str] = []
 
     # --- Invocation loop ---
     for step in range(HARD_INVOCATION_LIMIT):
@@ -132,7 +149,32 @@ async def run_event(
                 content=assistant_msg.content or "",
                 event=event,
                 steps_taken=step + 1,
+                notify_actions=notify_actions,
             )
+
+        # Check approval levels for all tool calls
+        if approval_config:
+            levels = [
+                _get_approval_level(tc.function.name, approval_config)
+                for tc in assistant_msg.tool_calls
+            ]
+            if "require" in levels:
+                # Hold the entire batch — don't execute any
+                pending = [
+                    {
+                        "id": tc.id,
+                        "name": tc.function.name,
+                        "arguments": tc.function.arguments,
+                    }
+                    for tc in assistant_msg.tool_calls
+                ]
+                return RunResult(
+                    status=RunStatus.AWAITING_APPROVAL,
+                    content="Approval required for pending tool calls.",
+                    event=event,
+                    steps_taken=step + 1,
+                    pending_tool_calls=pending,
+                )
 
         # Check if we'd exceed the hard limit by executing these tool calls
         if step + 1 >= HARD_INVOCATION_LIMIT:
@@ -163,6 +205,12 @@ async def run_event(
         )
         for tool_msg in tool_results:
             thread.history.append(tool_msg)
+
+        # Collect notify-level tool names for caller awareness
+        if approval_config:
+            for tc in assistant_msg.tool_calls:
+                if _get_approval_level(tc.function.name, approval_config) == "notify":
+                    notify_actions.append(tc.function.name)
 
     # Shouldn't reach here, but just in case
     return RunResult(

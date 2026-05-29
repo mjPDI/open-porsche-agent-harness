@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from .events import (
+    ApprovalEvent,
     CronResultEvent,
     ErrorEvent,
     MessageEvent,
@@ -104,6 +105,28 @@ async def send_system_alert(thread_id: str, body: SystemAlertBody, request: Requ
     return ThreadResponse(thread_id=thread_id)
 
 
+@router.post("/{thread_id}/approve", response_model=ThreadResponse)
+async def approve_thread(thread_id: str, request: Request):
+    """Approve pending actions on a thread."""
+    manager = request.app.state.thread_manager
+    if thread_id not in manager._threads:
+        raise HTTPException(status_code=404, detail=f"Thread '{thread_id}' not found")
+    event = ApprovalEvent(approved=True)
+    await manager.push_event(event, thread_id=thread_id)
+    return ThreadResponse(thread_id=thread_id)
+
+
+@router.post("/{thread_id}/reject", response_model=ThreadResponse)
+async def reject_thread(thread_id: str, request: Request):
+    """Reject pending actions on a thread."""
+    manager = request.app.state.thread_manager
+    if thread_id not in manager._threads:
+        raise HTTPException(status_code=404, detail=f"Thread '{thread_id}' not found")
+    event = ApprovalEvent(approved=False)
+    await manager.push_event(event, thread_id=thread_id)
+    return ThreadResponse(thread_id=thread_id)
+
+
 @router.get("/{thread_id}/history")
 async def get_history(thread_id: str, request: Request):
     """Get the conversation history for a thread."""
@@ -130,3 +153,26 @@ async def delete_thread(thread_id: str, request: Request):
     if thread._task:
         thread._task.cancel()
     del manager._threads[thread_id]
+
+
+# --- Hooks router ---
+
+hooks_router = APIRouter(prefix="/hooks", tags=["hooks"])
+
+
+class WebhookBody(BaseModel):
+    payload: str
+    metadata: dict | None = None
+
+
+class WebhookResponse(BaseModel):
+    thread_id: str
+
+
+@hooks_router.post("/{source}", response_model=WebhookResponse, status_code=201)
+async def webhook_ingress(source: str, body: WebhookBody, request: Request):
+    """Receive a webhook from an external system."""
+    manager = request.app.state.thread_manager
+    event = CronResultEvent(job_name=source, status="received", output=body.payload)
+    thread_id = await manager.push_event(event)
+    return WebhookResponse(thread_id=thread_id)

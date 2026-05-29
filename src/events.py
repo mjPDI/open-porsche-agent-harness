@@ -12,6 +12,7 @@ class EventType(StrEnum):
     CRON_RESULT = auto()
     ERROR = auto()
     SYSTEM_ALERT = auto()
+    APPROVAL = auto()
 
 
 @dataclass
@@ -49,4 +50,12 @@ def SystemAlertEvent(alert: str, severity: str = "info") -> Event:
     return Event(
         type=EventType.SYSTEM_ALERT,
         data={"alert": alert, "severity": severity},
+    )
+
+
+def ApprovalEvent(approved: bool) -> Event:
+    """Create an approval/rejection event."""
+    return Event(
+        type=EventType.APPROVAL,
+        data={"approved": approved},
     )

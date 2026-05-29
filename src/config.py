@@ -41,9 +41,29 @@ class ModelConfig:
 
 
 @dataclass
+class ChannelConfig:
+    """Communication channel configuration."""
+
+    adapter: str = "slack"
+    respond_to: list[str] = field(default_factory=lambda: ["message"])
+    slack: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class ApprovalConfig:
+    """Approval flow configuration."""
+
+    default: str = "none"  # none | notify | require
+    timeout_seconds: int = 180
+    actions: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
 class ServiceConfig:
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     model: ModelConfig = field(default_factory=ModelConfig)
+    channel: ChannelConfig = field(default_factory=ChannelConfig)
+    approval: ApprovalConfig = field(default_factory=ApprovalConfig)
 
 
 def load_config(path: Path | None = None) -> ServiceConfig:
@@ -91,7 +111,28 @@ def load_config(path: Path | None = None) -> ServiceConfig:
         or "claude-opus-4-20250514",
     )
 
-    return ServiceConfig(logging=logging_config, model=model_config)
+    # Build channel config
+    chan_raw = raw.get("channel", {})
+    channel_config = ChannelConfig(
+        adapter=chan_raw.get("adapter") or "slack",
+        respond_to=chan_raw.get("respond_to") or ["message"],
+        slack=chan_raw.get("slack") or {},
+    )
+
+    # Build approval config
+    appr_raw = raw.get("approval", {})
+    approval_config = ApprovalConfig(
+        default=appr_raw.get("default") or "none",
+        timeout_seconds=int(appr_raw.get("timeout_seconds") or 180),
+        actions=appr_raw.get("actions") or {},
+    )
+
+    return ServiceConfig(
+        logging=logging_config,
+        model=model_config,
+        channel=channel_config,
+        approval=approval_config,
+    )
 
 
 def _parse_bool(value: str) -> bool:

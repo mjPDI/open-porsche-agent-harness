@@ -1,11 +1,21 @@
 # Service configuration for open-porsche-agent-harness
 
 logging:
-  level: INFO              # DEBUG, INFO, WARNING, ERROR, CRITICAL
-  dir: logs                # Directory for log files (relative to project root)
-  rotation_hours: 24       # Rotate log files every N hours
-  retention_count: 7       # Keep N rotated log files before deleting
-  console: true            # Also print logs to console (pretty-printed in dev)
+  level: INFO # DEBUG, INFO, WARNING, ERROR, CRITICAL
+  dir: logs # Directory for log files (relative to project root)
+  rotation_hours: 24 # Rotate log files every N hours
+  retention_count: 7 # Keep N rotated log files before deleting
+  console: true # Also print logs to console (pretty-printed in dev)
 
 model:
   default: claude-opus-4-20250514
+
+channel:
+  adapter: slack
+  respond_to:
+    - message
+
+approval:
+  default: none
+  timeout_seconds: 180
+  actions: {}
