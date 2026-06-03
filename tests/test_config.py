@@ -34,7 +34,7 @@ class TestLoggingConfig:
 class TestModelConfig:
     def test_defaults(self):
         c = ModelConfig()
-        assert c.default == "claude-opus-4-20250514"
+        assert c.default == "claude-sonnet-4.6"
 
 
 class TestServiceConfig:
@@ -66,7 +66,7 @@ class TestLoadConfig:
     def test_missing_file_uses_defaults(self, tmp_path):
         config = load_config(tmp_path / "nonexistent.yml")
         assert config.logging.level == "INFO"
-        assert config.model.default == "claude-opus-4-20250514"
+        assert config.model.default == "claude-sonnet-4.6"
 
     def test_empty_file_uses_defaults(self, tmp_path):
         config_file = tmp_path / "config.yml"

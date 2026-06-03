@@ -21,7 +21,7 @@ from .events import Event
 from .prompts import SYSTEM_PROMPTS, format_event_as_system_instruction
 from .tools import execute_system_tool_call, get_litellm_tools
 
-DEFAULT_MODEL = "claude-opus-4-20250514"
+DEFAULT_MODEL = "claude-sonnet-4.6"
 
 # ---------------------------------------------------------------------------
 # Invocation limits
@@ -84,6 +84,7 @@ async def run_event(
     event: Event,
     *,
     model: str = DEFAULT_MODEL,
+    api_base: str | None = None,
     approval_config: Any = None,  # ApprovalConfig from config.py
 ) -> RunResult:
     """Process a single event through the full invocation loop.
@@ -116,6 +117,13 @@ async def run_event(
         ]
 
         kwargs: dict[str, Any] = {"model": model, "messages": messages}
+        if api_base:
+            kwargs["api_base"] = api_base
+            kwargs["api_key"] = "copilot"  # placeholder — copilot-api handles auth
+            # Force OpenAI-compatible routing so litellm hits
+            # /v1/chat/completions instead of /v1/messages
+            if not kwargs["model"].startswith("openai/"):
+                kwargs["model"] = f"openai/{kwargs['model']}"
         if tools:
             kwargs["tools"] = tools
 

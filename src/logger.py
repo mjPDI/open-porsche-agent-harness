@@ -61,6 +61,10 @@ def setup_logging(config: ServiceConfig | None = None) -> None:
         console_handler.setLevel(getattr(logging, log_config.level, logging.INFO))
         root_logger.addHandler(console_handler)
 
+    # Tame noisy third-party loggers
+    for name in ("slack_bolt", "slack_sdk", "slack_sdk.web", "slack_sdk.socket_mode"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+
     # --- structlog configuration ---
     shared_processors: list[structlog.types.Processor] = [
         structlog.contextvars.merge_contextvars,

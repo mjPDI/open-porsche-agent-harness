@@ -8,6 +8,8 @@ dependencies = [
     "fastapi[standard]>=0.136.1",
     "litellm>=1.83.14",
     "pyyaml>=6.0.3",
+    "slack-bolt>=1.28.0",
+    "slack-sdk>=3.42.0",
     "structlog>=25.5.0",
 ]
 

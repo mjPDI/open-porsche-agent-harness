@@ -8,14 +8,20 @@ logging:
   console: true # Also print logs to console (pretty-printed in dev)
 
 model:
-  default: claude-opus-4-20250514
+  default: claude-sonnet-4.6
 
 channel:
   adapter: slack
   respond_to:
     - message
+    - cron_result
+    - system_alert
 
 approval:
   default: none
   timeout_seconds: 180
   actions: {}
+
+copilot:
+  port: 4141
+  startup_timeout: 30 # seconds to wait for copilot-api to be ready

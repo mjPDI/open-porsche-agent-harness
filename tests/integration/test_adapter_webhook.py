@@ -4,8 +4,10 @@ Integration tests for channel adapters and webhook ingress.
 
 import asyncio
 
+import src.agent_runloop
 from src.communication_channels.base import ChannelAdapter
 from src.events import EventType
+from tests.integration.conftest import FakeFunction, FakeToolCall, make_tool_response
 
 
 class FakeAdapter(ChannelAdapter):
@@ -61,6 +63,50 @@ class TestAdapterOutbound:
         await asyncio.sleep(0.1)
 
         assert len(adapter.sent) == 0
+
+    async def test_adapter_sends_on_interrupted(
+        self, client, mock_llm, register_tool, monkeypatch
+    ):
+        monkeypatch.setattr(src.agent_runloop, "HARD_INVOCATION_LIMIT", 1)
+
+        register_tool(
+            "some_tool",
+            handler=lambda **kw: "result",
+            description="test",
+            parameters={"type": "object", "properties": {}},
+        )
+
+        adapter = FakeAdapter(respond_to={EventType.MESSAGE})
+        manager = client._transport.app.state.thread_manager
+        manager.adapter = adapter
+
+        mock_llm.return_value = make_tool_response(
+            [
+                FakeToolCall(
+                    id="tc1", function=FakeFunction(name="some_tool", arguments="{}")
+                )
+            ],
+            content="Let me use this tool",
+        )
+
+        resp = await client.post("/threads", json={"content": "Do something"})
+        thread_id = resp.json()["thread_id"]
+        await asyncio.sleep(0.2)
+
+        assert any("interrupted" in msg.lower() for _, msg in adapter.sent)
+
+    async def test_adapter_sends_on_exception(self, client, mock_llm):
+        adapter = FakeAdapter(respond_to={EventType.MESSAGE})
+        manager = client._transport.app.state.thread_manager
+        manager.adapter = adapter
+
+        mock_llm.side_effect = RuntimeError("LLM exploded")
+
+        resp = await client.post("/threads", json={"content": "Boom"})
+        thread_id = resp.json()["thread_id"]
+        await asyncio.sleep(0.2)
+
+        assert any("went wrong" in msg.lower() for _, msg in adapter.sent)
 
     async def test_no_adapter_still_works(self, client):
         # Default client has no adapter — just verify normal flow works

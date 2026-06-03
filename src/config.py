@@ -37,7 +37,7 @@ class LoggingConfig:
 
 @dataclass
 class ModelConfig:
-    default: str = "claude-opus-4-20250514"
+    default: str = "claude-sonnet-4.6"
 
 
 @dataclass
@@ -47,6 +47,14 @@ class ChannelConfig:
     adapter: str = "slack"
     respond_to: list[str] = field(default_factory=lambda: ["message"])
     slack: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class CopilotConfig:
+    """Copilot API proxy configuration."""
+
+    port: int = 4141
+    startup_timeout: int = 30  # seconds to wait for copilot-api to be ready
 
 
 @dataclass
@@ -64,6 +72,7 @@ class ServiceConfig:
     model: ModelConfig = field(default_factory=ModelConfig)
     channel: ChannelConfig = field(default_factory=ChannelConfig)
     approval: ApprovalConfig = field(default_factory=ApprovalConfig)
+    copilot: CopilotConfig = field(default_factory=CopilotConfig)
 
 
 def load_config(path: Path | None = None) -> ServiceConfig:
@@ -108,7 +117,7 @@ def load_config(path: Path | None = None) -> ServiceConfig:
     model_config = ModelConfig(
         default=os.environ.get("DEFAULT_MODEL")
         or model_raw.get("default")
-        or "claude-opus-4-20250514",
+        or "claude-sonnet-4.6",
     )
 
     # Build channel config
@@ -127,11 +136,23 @@ def load_config(path: Path | None = None) -> ServiceConfig:
         actions=appr_raw.get("actions") or {},
     )
 
+    # Build copilot config
+    cop_raw = raw.get("copilot", {})
+    copilot_config = CopilotConfig(
+        port=int(os.environ.get("COPILOT_PORT") or cop_raw.get("port") or 4141),
+        startup_timeout=int(
+            os.environ.get("COPILOT_STARTUP_TIMEOUT")
+            or cop_raw.get("startup_timeout")
+            or 30
+        ),
+    )
+
     return ServiceConfig(
         logging=logging_config,
         model=model_config,
         channel=channel_config,
         approval=approval_config,
+        copilot=copilot_config,
     )
 
 
