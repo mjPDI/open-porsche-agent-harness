@@ -196,6 +196,28 @@ class MessageStore:
         await self._db.execute("DELETE FROM threads WHERE id = ?", (thread_id,))
         await self._db.commit()
 
+    async def update_thread_servers(
+        self, thread_id: str, mcp_servers: list[str]
+    ) -> None:
+        """Update the MCP server list for a thread.
+
+        Reads existing metadata, merges in the mcp_servers key, and writes back.
+        """
+        assert self._db is not None
+        cursor = await self._db.execute(
+            "SELECT metadata FROM threads WHERE id = ?", (thread_id,)
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            return
+        existing = json.loads(row["metadata"]) if row["metadata"] else {}
+        existing["mcp_servers"] = mcp_servers
+        await self._db.execute(
+            "UPDATE threads SET metadata = ? WHERE id = ?",
+            (json.dumps(existing), thread_id),
+        )
+        await self._db.commit()
+
     async def update_thread_metadata(self, thread_id: str, metadata: dict) -> None:
         """Replace the metadata JSON for a thread.
 

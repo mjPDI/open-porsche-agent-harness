@@ -85,6 +85,27 @@ class StorageConfig:
 
 
 @dataclass
+class MCPServerEntry:
+    """One MCP server entry from config.yml."""
+
+    name: str
+    transport: str  # "stdio" or "http"
+    command: str | None = None
+    args: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    url: str | None = None
+    headers: dict[str, str] = field(default_factory=dict)
+    description: str = ""
+
+
+@dataclass
+class MCPConfig:
+    """MCP configuration — list of available servers."""
+
+    servers: list[MCPServerEntry] = field(default_factory=list)
+
+
+@dataclass
 class ServiceConfig:
     """Top-level config aggregating all subsystems. Loaded once at startup."""
 
@@ -94,6 +115,7 @@ class ServiceConfig:
     approval: ApprovalConfig = field(default_factory=ApprovalConfig)
     copilot: CopilotConfig = field(default_factory=CopilotConfig)
     storage: StorageConfig = field(default_factory=StorageConfig)
+    mcp: MCPConfig = field(default_factory=MCPConfig)
 
 
 def load_config(path: Path | None = None) -> ServiceConfig:
@@ -177,6 +199,33 @@ def load_config(path: Path | None = None) -> ServiceConfig:
         or "data/harness.db",
     )
 
+    # Build MCP config
+    mcp_raw = raw.get("mcp", {})
+    mcp_servers: list[MCPServerEntry] = []
+    for name, entry in (mcp_raw.get("servers") or {}).items():
+        # Auto-detect transport: explicit field wins, else infer from keys.
+        transport = entry.get("transport")
+        if transport is None:
+            if entry.get("command"):
+                transport = "stdio"
+            elif entry.get("url"):
+                transport = "http"
+            else:
+                transport = "stdio"
+        mcp_servers.append(
+            MCPServerEntry(
+                name=name,
+                transport=transport,
+                command=entry.get("command"),
+                args=entry.get("args") or [],
+                env=entry.get("env") or {},
+                url=entry.get("url"),
+                headers=entry.get("headers") or {},
+                description=entry.get("description") or "",
+            )
+        )
+    mcp_config = MCPConfig(servers=mcp_servers)
+
     return ServiceConfig(
         logging=logging_config,
         model=model_config,
@@ -184,6 +233,7 @@ def load_config(path: Path | None = None) -> ServiceConfig:
         approval=approval_config,
         copilot=copilot_config,
         storage=storage_config,
+        mcp=mcp_config,
     )
 
 

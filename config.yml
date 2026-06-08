@@ -28,3 +28,21 @@ copilot:
 
 storage:
   db_path: data/harness.db
+
+mcp:
+  servers:
+    # Example stdio server (uncomment to use):
+    # jira:
+    #   command: "uvx"
+    #   args: ["mcp-server-jira", "--project", "OPS"]
+    #   env:
+    #     JIRA_URL: "https://example.atlassian.net"
+    #     JIRA_TOKEN: "${JIRA_TOKEN}"
+    #   description: "Jira issue tracking"
+    #
+    # Example HTTP server (uncomment to use):
+    # slack-search:
+    #   url: "https://mcp.example.com/slack"
+    #   headers:
+    #     Authorization: "Bearer ${SLACK_MCP_TOKEN}"
+    #   description: "Slack workspace search"

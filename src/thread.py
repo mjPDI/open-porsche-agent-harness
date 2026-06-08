@@ -83,6 +83,9 @@ class Thread:
     #: Optional external reference (e.g. Slack channel ID).
     channel_ref: str | None = None
 
+    #: MCP servers attached to this thread (by name from config).
+    mcp_servers: list[str] = field(default_factory=list)
+
     #: Backing persistence store (injected by ThreadManager).
     _store: MessageStore | None = field(default=None, repr=False)
 
@@ -132,6 +135,7 @@ async def _drain_queue(
     adapter: ChannelAdapter | None = None,
     approval_config: ApprovalConfig | None = None,
     api_base: str | None = None,
+    mcp_registry: Any = None,
 ) -> None:
     """Background task that processes events sequentially for a thread.
 
@@ -167,7 +171,15 @@ async def _drain_queue(
                 continue
 
             # Resolve approval
-            await _handle_approval(thread, event, model, out, approval_config, api_base)
+            await _handle_approval(
+                thread,
+                event,
+                model,
+                out,
+                approval_config,
+                api_base,
+                mcp_registry=mcp_registry,
+            )
             thread._queue.task_done()
             continue
 
@@ -186,6 +198,7 @@ async def _drain_queue(
                 model=model,
                 api_base=api_base,
                 approval_config=approval_config,
+                mcp_registry=mcp_registry,
             )
             if result.status == RunStatus.COMPLETED:
                 logger.info(
@@ -253,6 +266,7 @@ async def _handle_approval(
     adapter: ChannelAdapter | None,
     approval_config: ApprovalConfig | None,
     api_base: str | None = None,
+    mcp_registry: Any = None,
 ) -> None:
     """Resolve an approval event while thread is in AWAITING_APPROVAL state.
 
@@ -311,6 +325,7 @@ async def _handle_approval(
                 model=model,
                 api_base=api_base,
                 approval_config=approval_config,
+                mcp_registry=mcp_registry,
             )
             if result.status == RunStatus.AWAITING_APPROVAL:
                 thread.state = ThreadState.AWAITING_APPROVAL
@@ -341,12 +356,14 @@ class ThreadManager:
         approval_config: ApprovalConfig | None = None,
         api_base: str | None = None,
         store: MessageStore | None = None,
+        mcp_registry: Any = None,
     ) -> None:
         self.model = model
         self.adapter = adapter
         self.approval_config = approval_config
         self.api_base = api_base
         self.store = store
+        self.mcp_registry: Any = mcp_registry
         self._threads: dict[str, Thread] = {}
 
     async def _create_thread(
@@ -379,6 +396,7 @@ class ThreadManager:
                 adapter=self.adapter,
                 approval_config=self.approval_config,
                 api_base=self.api_base,
+                mcp_registry=self.mcp_registry,
             )
         )
         self._threads[thread_id] = thread
@@ -406,8 +424,10 @@ class ThreadManager:
             channel_ref=row.get("channel_ref"),
             _store=self.store,
         )
-        if row.get("metadata"):
+        if row.get("metadata") and isinstance(row["metadata"], dict):
             thread.metadata = row["metadata"]
+            if "mcp_servers" in row["metadata"]:
+                thread.mcp_servers = row["metadata"]["mcp_servers"]
 
         thread._task = asyncio.create_task(
             _drain_queue(
@@ -416,6 +436,7 @@ class ThreadManager:
                 adapter=self.adapter,
                 approval_config=self.approval_config,
                 api_base=self.api_base,
+                mcp_registry=self.mcp_registry,
             )
         )
         self._threads[thread_id] = thread

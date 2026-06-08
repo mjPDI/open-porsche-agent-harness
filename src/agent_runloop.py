@@ -9,6 +9,7 @@ can inspect whether the agent finished cleanly or was interrupted.
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass, field
 from enum import StrEnum, auto
 from typing import Any, cast
@@ -19,7 +20,7 @@ from litellm import ModelResponse
 from .config import ApprovalConfig
 from .events import Event
 from .prompts import SYSTEM_PROMPTS, format_event_as_system_instruction
-from .tools import execute_system_tool_call, get_litellm_tools
+from .tools import _tool_result, execute_system_tool_call, get_litellm_tools
 
 DEFAULT_MODEL = "claude-sonnet-4.6"
 
@@ -83,6 +84,44 @@ def _get_approval_level(tool_name: str, approval_config: ApprovalConfig | None) 
 
 
 # ---------------------------------------------------------------------------
+# Tool-call routing
+# ---------------------------------------------------------------------------
+
+
+async def _execute_tool_call(
+    tool_call: Any,
+    mcp_registry: Any = None,
+) -> dict[str, Any]:
+    """Route a tool call to either a static handler or an MCP server.
+
+    Tool names containing ``__`` are MCP tools (format: ``server__tool``).
+    All others are static tools from the local registry.
+    """
+    name = tool_call.function.name
+
+    if "__" in name and mcp_registry is not None:
+        # MCP tool — route to the appropriate server
+        raw_args = tool_call.function.arguments
+        try:
+            arguments = json.loads(raw_args) if raw_args else {}
+        except json.JSONDecodeError:
+            return _tool_result(
+                tool_call.id, f"Error: could not parse arguments: {raw_args}"
+            )
+
+        try:
+            result = await mcp_registry.call_tool(name, arguments)
+            return _tool_result(tool_call.id, result)
+        except Exception as exc:
+            return _tool_result(
+                tool_call.id, f"Error executing MCP tool '{name}': {exc}"
+            )
+    else:
+        # Static tool — use existing handler
+        return await execute_system_tool_call(tool_call)
+
+
+# ---------------------------------------------------------------------------
 # Invocation loop
 # ---------------------------------------------------------------------------
 
@@ -94,6 +133,7 @@ async def run_event(
     model: str = DEFAULT_MODEL,
     api_base: str | None = None,
     approval_config: Any = None,  # ApprovalConfig from config.py
+    mcp_registry: Any = None,  # MCPRegistry from mcp_registry.py
 ) -> RunResult:
     """Process a single event through the full invocation loop.
 
@@ -112,7 +152,12 @@ async def run_event(
         "user", user_content, event_type=event.type.value, event_id=event.id
     )
 
-    tools = get_litellm_tools()
+    # Build merged tool list: static tools + MCP tools for this thread
+    static_tools = get_litellm_tools() or []
+    mcp_tools = []
+    if mcp_registry and thread.mcp_servers:
+        mcp_tools = mcp_registry.get_tools_for_thread(thread.mcp_servers)
+    tools = (static_tools + mcp_tools) or None
 
     soft_limit_injected = False
     notify_actions: list[str] = []
@@ -234,7 +279,7 @@ async def run_event(
         # Same split as assistant messages: in-memory gets the full dict
         # (including tool_call_id), SQLite gets only role + content.
         tool_results = await asyncio.gather(
-            *[execute_system_tool_call(tc) for tc in assistant_msg.tool_calls]
+            *[_execute_tool_call(tc, mcp_registry) for tc in assistant_msg.tool_calls]
         )
         for tool_msg in tool_results:
             thread.history.append(tool_msg)

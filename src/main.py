@@ -21,6 +21,9 @@ from .communication_channels.slack_adapter import SlackAdapter
 from .config import load_config
 from .events import EventType
 from .logger import setup_logging
+from .mcp_registry import MCPRegistry, MCPServerConfig
+from .mcp_routes import router as mcp_router
+from .mcp_routes import thread_mcp_router
 from .openai_compat import router as openai_router
 from .routes import hooks_router, router
 from .store import MessageStore
@@ -219,6 +222,30 @@ async def lifespan(app: FastAPI):
         store=store,
     )
 
+    # Start MCP registry
+    mcp_configs = [
+        MCPServerConfig(
+            name=entry.name,
+            transport=entry.transport,
+            command=entry.command,
+            args=entry.args,
+            env=entry.env,
+            url=entry.url,
+            headers=entry.headers,
+            description=entry.description,
+        )
+        for entry in config.mcp.servers
+    ]
+    registry = MCPRegistry(mcp_configs) if mcp_configs else None
+    app.state.mcp_registry = registry
+    if registry:
+        await registry.start()
+        logger.info("mcp_registry_started", server_count=len(mcp_configs))
+    else:
+        app.state.mcp_registry = None
+
+    app.state.thread_manager.mcp_registry = registry
+
     # Start adapter after ThreadManager so it can push events
     if adapter:
         await adapter.start(app.state.thread_manager)
@@ -238,6 +265,8 @@ async def lifespan(app: FastAPI):
     if adapter:
         await adapter.stop()
     await app.state.thread_manager.shutdown()
+    if app.state.mcp_registry:
+        await app.state.mcp_registry.shutdown()
     await store.close()
 
     if process is not None:
@@ -264,6 +293,8 @@ app = FastAPI(
 app.include_router(router)
 app.include_router(hooks_router)
 app.include_router(openai_router)
+app.include_router(mcp_router)
+app.include_router(thread_mcp_router, prefix="/threads")
 
 
 @app.get("/")

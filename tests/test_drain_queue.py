@@ -49,7 +49,12 @@ async def test_processes_single_event(mock_run_event):
     task.cancel()
 
     mock_run_event.assert_called_once_with(
-        thread, event, model="test-model", api_base=None, approval_config=None
+        thread,
+        event,
+        model="test-model",
+        api_base=None,
+        approval_config=None,
+        mcp_registry=None,
     )
 
 
@@ -62,7 +67,9 @@ async def test_processes_events_in_fifo_order(mock_run_event):
     events = [MessageEvent(f"msg-{i}") for i in range(3)]
     call_order = []
 
-    async def track_order(t, e, *, model, api_base=None, approval_config=None):
+    async def track_order(
+        t, e, *, model, api_base=None, approval_config=None, mcp_registry=None
+    ):
         call_order.append(e.data["content"])
         return _make_result(e)
 
@@ -88,7 +95,9 @@ async def test_processes_events_sequentially(mock_run_event):
     active = []
     max_concurrent = 0
 
-    async def slow_handler(t, e, *, model, api_base=None, approval_config=None):
+    async def slow_handler(
+        t, e, *, model, api_base=None, approval_config=None, mcp_registry=None
+    ):
         active.append(1)
         nonlocal max_concurrent
         max_concurrent = max(max_concurrent, len(active))
