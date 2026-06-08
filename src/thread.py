@@ -11,11 +11,15 @@ import structlog
 from .agent_runloop import DEFAULT_MODEL, RunStatus, run_event
 from .communication_channels.base import ChannelAdapter
 from .config import ApprovalConfig
-from .events import Event, EventType
+from .events import ChannelType, Event, EventType
+from .store import MessageStore
 
 
 class ThreadState(StrEnum):
+    # Thread is processing events normally from its queue.
     ACTIVE = auto()
+    # Drain loop is blocked waiting for an APPROVAL event or a user message.
+    # No other events are processed until approval is resolved or times out.
     AWAITING_APPROVAL = auto()
 
 
@@ -24,7 +28,11 @@ logger = structlog.get_logger()
 
 @dataclass
 class _FunctionProxy:
-    """Minimal function proxy for execute_system_tool_call."""
+    """Bridges the dict-based pending_approval format to execute_system_tool_call.
+
+    Pending approvals are stored as plain dicts (serialisable), but
+    execute_system_tool_call expects objects with .name / .arguments attrs.
+    """
 
     name: str
     arguments: str
@@ -32,7 +40,9 @@ class _FunctionProxy:
 
 @dataclass
 class _ToolCallProxy:
-    """Minimal tool call proxy for execute_system_tool_call."""
+    """Companion to _FunctionProxy — wraps id + function so
+    execute_system_tool_call can read tc.id and tc.function.name.
+    """
 
     id: str
     function: _FunctionProxy
@@ -46,6 +56,9 @@ class Thread:
     Events are processed one at a time by a background drain task, ensuring
     the agent handles things sequentially within a conversation — even if
     multiple events arrive concurrently.
+
+    ``_store`` is optional: when ``None`` (e.g. in tests), the thread works
+    entirely in-memory with no SQLite persistence.
     """
 
     #: Unique identifier for this thread.
@@ -64,12 +77,44 @@ class Thread:
     #: Pending approval requests, if any.
     pending_approval: list[dict[str, Any]] | None = None
 
+    #: Channel that originated this thread.
+    channel_type: str = ChannelType.HTTP_API
+
+    #: Optional external reference (e.g. Slack channel ID).
+    channel_ref: str | None = None
+
+    #: Backing persistence store (injected by ThreadManager).
+    _store: MessageStore | None = field(default=None, repr=False)
+
     #: FIFO queue of pending events. Drained one at a time by ``_task``.
     _queue: asyncio.Queue[Event] = field(default_factory=asyncio.Queue)
 
     #: Background asyncio task running ``_drain_queue``. Created when the
     #: thread is first registered with a ``ThreadManager``.
     _task: asyncio.Task | None = field(default=None, repr=False)
+
+    async def add_message(
+        self,
+        role: str,
+        content: str,
+        event_type: str | None = None,
+        event_id: str | None = None,
+    ) -> None:
+        """Append a simple {role, content} message to history and persist.
+
+        Tool-call messages bypass this method because they carry extra dict
+        keys (tool_calls, tool_call_id) that the simple {role, content}
+        format doesn't capture — those are appended directly in run_event.
+        """
+        self.history.append({"role": role, "content": content})
+        if self._store:
+            await self._store.add_message(
+                thread_id=self.id,
+                role=role,
+                content=content,
+                event_type=event_type,
+                event_id=event_id,
+            )
 
 
 async def _drain_queue(
@@ -79,7 +124,17 @@ async def _drain_queue(
     approval_config: ApprovalConfig | None = None,
     api_base: str | None = None,
 ) -> None:
-    """Background task that processes events sequentially for a thread."""
+    """Background task that processes events sequentially for a thread.
+
+    Implements a two-mode state machine that loops forever:
+    1. AWAITING_APPROVAL — blocks on queue.get() with a timeout, then
+       delegates to _handle_approval to resolve.
+    2. ACTIVE — pulls the next event, runs the full agent invocation loop
+       via run_event(), and dispatches the result to the adapter.
+
+    IMPORTANT: task_done() MUST be called on every code path that calls
+    queue.get(), otherwise queue.join() will deadlock callers.
+    """
     while True:
         # --- Approval wait with timeout ---
         if thread.state == ThreadState.AWAITING_APPROVAL:
@@ -190,7 +245,14 @@ async def _handle_approval(
     approval_config: ApprovalConfig | None,
     api_base: str | None = None,
 ) -> None:
-    """Resolve an approval event while thread is in AWAITING_APPROVAL state."""
+    """Resolve an approval event while thread is in AWAITING_APPROVAL state.
+
+    Approval is granted by an explicit APPROVAL event (data.approved=True)
+    or by a MESSAGE event whose content is literally "yes".  Any other
+    event rejects the pending tool calls.  A rejected MESSAGE is then
+    re-processed as a normal user message via run_event, which may itself
+    trigger a new AWAITING_APPROVAL cycle.
+    """
     approved = False
 
     if event.type == EventType.APPROVAL:
@@ -215,7 +277,7 @@ async def _handle_approval(
                     ),
                 )
                 tool_msg = await execute_system_tool_call(tc)
-                thread.history.append(tool_msg)
+                await thread.add_message(tool_msg["role"], tool_msg["content"])
 
         thread.pending_approval = None
         thread.state = ThreadState.ACTIVE
@@ -259,7 +321,7 @@ class ThreadManager:
         # Start a new conversation — returns the generated thread ID
         thread_id = await manager.push_event(MessageEvent("Hello!"))
 
-        # Continue an existing conversation
+        # Continue an existing conversationm
         await manager.push_event(MessageEvent("Follow up"), thread_id=thread_id)
     """
 
@@ -269,17 +331,38 @@ class ThreadManager:
         adapter: ChannelAdapter | None = None,
         approval_config: ApprovalConfig | None = None,
         api_base: str | None = None,
+        store: MessageStore | None = None,
     ) -> None:
         self.model = model
         self.adapter = adapter
         self.approval_config = approval_config
         self.api_base = api_base
+        self.store = store
         self._threads: dict[str, Thread] = {}
 
-    def _create_thread(self) -> Thread:
-        """Create a new thread with a generated UUID and start its drain task."""
+    async def _create_thread(
+        self,
+        *,
+        channel_type: str = ChannelType.HTTP_API,
+        channel_ref: str | None = None,
+    ) -> Thread:
+        """Create a new thread with a generated UUID and start its drain task.
+
+        Async because it persists the thread row to SQLite before returning.
+        """
         thread_id = uuid.uuid4().hex
-        thread = Thread(id=thread_id)
+        thread = Thread(
+            id=thread_id,
+            channel_type=channel_type,
+            channel_ref=channel_ref,
+            _store=self.store,
+        )
+        if self.store:
+            await self.store.create_thread(
+                thread_id,
+                channel_type,
+                channel_ref=channel_ref,
+            )
         thread._task = asyncio.create_task(
             _drain_queue(
                 thread,
@@ -293,13 +376,24 @@ class ThreadManager:
         logger.info("thread_created", thread_id=thread_id)
         return thread
 
-    async def push_event(self, event: Event, *, thread_id: str | None = None) -> str:
+    async def push_event(
+        self,
+        event: Event,
+        *,
+        thread_id: str | None = None,
+        channel_type: str = ChannelType.HTTP_API,
+        channel_ref: str | None = None,
+    ) -> str:
         """Enqueue an event for processing.
 
         Args:
             event: The event to process.
             thread_id: If provided, push to an existing thread.
                 If None, create a new thread.
+            channel_type: Origin channel type for new threads.
+                Only used when creating a new thread (thread_id is None).
+            channel_ref: Optional external channel reference.
+                Only used when creating a new thread (thread_id is None).
 
         Returns:
             The thread ID (newly created or existing).
@@ -308,7 +402,10 @@ class ThreadManager:
             KeyError: If ``thread_id`` is provided but doesn't exist.
         """
         if thread_id is None:
-            thread = self._create_thread()
+            thread = await self._create_thread(
+                channel_type=channel_type,
+                channel_ref=channel_ref,
+            )
         else:
             thread = self._threads.get(thread_id)
             if thread is None:
@@ -329,8 +426,75 @@ class ThreadManager:
         return []
 
     async def shutdown(self) -> None:
-        """Cancel all background drain tasks."""
+        """Cancel all background drain tasks.
+
+        Does NOT close the MessageStore — that is handled separately
+        (e.g. in main.py) so the store lifecycle is independent.
+        """
         for thread in self._threads.values():
             if thread._task:
                 thread._task.cancel()
         self._threads.clear()
+
+    async def restore_threads(self) -> int:
+        """Reload threads and their history from SQLite.
+
+        Rebuilds in-memory Thread objects with their conversation history
+        and starts a fresh drain task for each. Restored threads are ready
+        to receive new events immediately.
+
+        The restored history is the simplified {role, content} format from
+        SQLite — tool_call metadata is not preserved across restarts. This
+        is sufficient for conversational context but not for replaying
+        mid-flight tool calls.
+
+        Returns:
+            The number of threads restored.
+        """
+        if not self.store:
+            return 0
+
+        stored_threads = await self.store.list_threads()
+        count = 0
+
+        for row in stored_threads:
+            thread_id = row["id"]
+
+            # Skip if already loaded (shouldn't happen, but defensive)
+            if thread_id in self._threads:
+                continue
+
+            # Load message history from SQLite
+            history = await self.store.get_history(thread_id)
+
+            # Rebuild the Thread object
+            thread = Thread(
+                id=thread_id,
+                history=history,
+                channel_type=row.get("channel_type", ChannelType.HTTP_API),
+                channel_ref=row.get("channel_ref"),
+                _store=self.store,
+            )
+
+            # Restore metadata if present
+            if row.get("metadata"):
+                thread.metadata = row["metadata"]
+
+            # Start a fresh drain task so the thread can receive new events
+            thread._task = asyncio.create_task(
+                _drain_queue(
+                    thread,
+                    self.model,
+                    adapter=self.adapter,
+                    approval_config=self.approval_config,
+                    api_base=self.api_base,
+                )
+            )
+
+            self._threads[thread_id] = thread
+            count += 1
+
+        if count:
+            logger.info("threads_restored", count=count)
+
+        return count

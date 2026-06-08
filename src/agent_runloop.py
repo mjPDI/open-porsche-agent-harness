@@ -27,8 +27,11 @@ DEFAULT_MODEL = "claude-sonnet-4.6"
 # Invocation limits
 # ---------------------------------------------------------------------------
 
-SOFT_INVOCATION_LIMIT = 20  # inject "wrap up" prompt at this step
-HARD_INVOCATION_LIMIT = 25  # kill switch — stop no matter what
+# Two-tier limit: soft injects a "wrap up" nudge so the agent finishes
+# gracefully; hard is an unconditional kill switch that drops pending
+# tool calls and returns INTERRUPTED.
+SOFT_INVOCATION_LIMIT = 20
+HARD_INVOCATION_LIMIT = 25
 
 WRAP_UP_PROMPT = (
     "[system] You are approaching the invocation limit. "
@@ -47,7 +50,7 @@ class RunStatus(StrEnum):
     COMPLETED = auto()  # agent finished cleanly with a text response
     INTERRUPTED = auto()  # hit the hard limit mid-tool-call
     ERROR = auto()  # an exception occurred
-    AWAITING_APPROVAL = auto()  # tool calls require approval before execution
+    AWAITING_APPROVAL = auto()  # pauses the drain queue until approval resolves
 
 
 @dataclass
@@ -58,6 +61,8 @@ class RunResult:
     content: str
     event: Event
     steps_taken: int
+    #: Non-empty for INTERRUPTED (hit hard limit) and AWAITING_APPROVAL
+    #: (tool calls that need user consent before execution).
     pending_tool_calls: list[dict[str, Any]] = field(default_factory=list)
     notify_actions: list[str] = field(default_factory=list)
 
@@ -68,7 +73,10 @@ class RunResult:
 
 
 def _get_approval_level(tool_name: str, approval_config: ApprovalConfig | None) -> str:
-    """Return the approval level for a tool call: 'none', 'notify', or 'require'."""
+    """Return the approval level for a tool call: 'none', 'notify', or 'require'.
+
+    Falls back to approval_config.default when the tool has no explicit entry.
+    """
     if approval_config is None:
         return "none"
     return approval_config.actions.get(tool_name, approval_config.default)
@@ -89,15 +97,20 @@ async def run_event(
 ) -> RunResult:
     """Process a single event through the full invocation loop.
 
-    The agent keeps calling tools until it produces a final text response
-    (or hits the hard invocation limit). Returns a RunResult so callers
-    can inspect whether the agent finished cleanly or was interrupted.
+    Pattern: send full history to the LLM → if the response contains tool
+    calls, execute them and loop; if it's a plain text response, return.
+    Repeats up to HARD_INVOCATION_LIMIT times.
+
+    Mutates ``thread.history`` directly and also persists to SQLite via
+    ``thread.add_message`` / ``thread._store``.
     """
     system_prompt = SYSTEM_PROMPTS[event.type]
     user_content = format_event_as_system_instruction(event)
 
     # Append the incoming event to thread history
-    thread.history.append({"role": "user", "content": user_content})
+    await thread.add_message(
+        "user", user_content, event_type=event.type.value, event_id=event.id
+    )
 
     tools = get_litellm_tools()
 
@@ -108,7 +121,7 @@ async def run_event(
     for step in range(HARD_INVOCATION_LIMIT):
         # At the soft limit, nudge the agent to wrap up
         if step >= SOFT_INVOCATION_LIMIT and not soft_limit_injected:
-            thread.history.append({"role": "user", "content": WRAP_UP_PROMPT})
+            await thread.add_message("user", WRAP_UP_PROMPT)
             soft_limit_injected = True
 
         messages = [
@@ -148,7 +161,17 @@ async def run_event(
                 }
                 for tc in assistant_msg.tool_calls
             ]
+        # In-memory history gets the full dict (including tool_calls) because
+        # the LLM needs it on the next turn.  SQLite only stores the text
+        # content — tool_call structure is ephemeral and rebuilt from the
+        # live conversation.
         thread.history.append(msg_dict)
+        if thread._store:
+            await thread._store.add_message(
+                thread_id=thread.id,
+                role="assistant",
+                content=msg_dict.get("content", ""),
+            )
 
         # If no tool calls, the agent is done — return final response
         if not assistant_msg.tool_calls:
@@ -198,7 +221,7 @@ async def run_event(
                 f"[system] Hard invocation limit reached ({HARD_INVOCATION_LIMIT} steps). "
                 f"{len(pending)} tool call(s) were not executed."
             )
-            thread.history.append({"role": "user", "content": cap_msg})
+            await thread.add_message("user", cap_msg)
             return RunResult(
                 status=RunStatus.INTERRUPTED,
                 content=cap_msg,
@@ -207,12 +230,20 @@ async def run_event(
                 pending_tool_calls=pending,
             )
 
-        # Execute all tool calls and append results to history
+        # Execute all tool calls and append results to history.
+        # Same split as assistant messages: in-memory gets the full dict
+        # (including tool_call_id), SQLite gets only role + content.
         tool_results = await asyncio.gather(
             *[execute_system_tool_call(tc) for tc in assistant_msg.tool_calls]
         )
         for tool_msg in tool_results:
             thread.history.append(tool_msg)
+            if thread._store:
+                await thread._store.add_message(
+                    thread_id=thread.id,
+                    role=tool_msg["role"],
+                    content=tool_msg.get("content", ""),
+                )
 
         # Collect notify-level tool names for caller awareness
         if approval_config:

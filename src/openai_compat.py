@@ -19,9 +19,10 @@ import time
 import uuid
 
 from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from .events import MessageEvent
+from .events import ChannelType, MessageEvent
 
 router = APIRouter(prefix="/v1", tags=["openai-compat"])
 
@@ -35,12 +36,17 @@ class ChatMessage(BaseModel):
 
 
 class ChatCompletionRequest(BaseModel):
+    """Incoming request body (OpenAI chat format).
+
+    ``thread_id`` is a custom extension not in the OpenAI spec; standard
+    clients should send the ``X-Thread-ID`` header instead.
+    """
+
     model: str | None = None
     messages: list[ChatMessage]
     temperature: float | None = None
     max_tokens: int | None = None
     stream: bool = False
-    # Custom extension: reuse an existing thread
     thread_id: str | None = None
 
 
@@ -57,6 +63,8 @@ class UsageInfo(BaseModel):
 
 
 class ChatCompletionResponse(BaseModel):
+    """Mirrors the OpenAI chat completion response shape for client compatibility."""
+
     id: str
     object: str = "chat.completion"
     created: int
@@ -72,8 +80,12 @@ class ChatCompletionResponse(BaseModel):
 async def chat_completions(body: ChatCompletionRequest, request: Request):
     """OpenAI-compatible chat completions endpoint.
 
-    Pushes the last user message through the thread system and waits for
-    the agent to respond. Supports multi-turn via ``thread_id``.
+    Synchronous from the caller's perspective, but internally async: the
+    last user message is pushed as an event, the drain queue processes it,
+    and we block until the agent produces a response.
+
+    The ``X-Thread-ID`` response header lets callers correlate follow-up
+    requests to the same conversation.
     """
     manager = request.app.state.thread_manager
 
@@ -97,11 +109,19 @@ async def chat_completions(body: ChatCompletionRequest, request: Request):
     event = MessageEvent(last_user_msg)
 
     # Create or reuse thread
-    thread_id = body.thread_id
+    thread_id_from_header = request.headers.get("x-thread-id")
+    thread_id = body.thread_id or thread_id_from_header
     if thread_id and thread_id in manager._threads:
-        await manager.push_event(event, thread_id=thread_id)
+        await manager.push_event(
+            event,
+            thread_id=thread_id,
+            channel_type=ChannelType.OPENAI_COMPAT,
+        )
     else:
-        thread_id = await manager.push_event(event)
+        thread_id = await manager.push_event(
+            event,
+            channel_type=ChannelType.OPENAI_COMPAT,
+        )
 
     # Wait for processing to complete
     await manager.wait_for_thread(thread_id)
@@ -113,7 +133,7 @@ async def chat_completions(body: ChatCompletionRequest, request: Request):
         assistant_msgs[-1]["content"] if assistant_msgs else "No response generated."
     )
 
-    return ChatCompletionResponse(
+    response_data = ChatCompletionResponse(
         id=f"chatcmpl-{uuid.uuid4().hex[:12]}",
         created=int(time.time()),
         model=manager.model,
@@ -122,8 +142,10 @@ async def chat_completions(body: ChatCompletionRequest, request: Request):
                 message=ChatMessage(role="assistant", content=content),
             )
         ],
-        # Include thread_id in usage so the client can continue the conversation
-        usage=UsageInfo(prompt_tokens=0, completion_tokens=0, total_tokens=0),
+    )
+    return JSONResponse(
+        content=response_data.model_dump(),
+        headers={"X-Thread-ID": thread_id},
     )
 
 
@@ -143,7 +165,11 @@ class ModelListResponse(BaseModel):
 
 @router.get("/models", response_model=ModelListResponse)
 async def list_models(request: Request):
-    """List available models (returns the configured model)."""
+    """Return the single model the harness selected at startup.
+
+    This is the post-selection model, not the full copilot-api catalogue.
+    Most chat UIs require this endpoint for model discovery.
+    """
     manager = request.app.state.thread_manager
     return ModelListResponse(
         data=[ModelInfo(id=manager.model)],

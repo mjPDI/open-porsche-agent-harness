@@ -22,6 +22,16 @@ from src.events import CronResultEvent, ErrorEvent, MessageEvent
 class FakeThread:
     id: str = "test-thread"
     history: list[dict[str, Any]] = field(default_factory=list)
+    _store: Any = None
+
+    async def add_message(
+        self,
+        role: str,
+        content: str,
+        event_type: str | None = None,
+        event_id: str | None = None,
+    ) -> None:
+        self.history.append({"role": role, "content": content})
 
 
 # --- Helpers to build mock LLM responses ---

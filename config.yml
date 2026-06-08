@@ -25,3 +25,6 @@ approval:
 copilot:
   port: 4141
   startup_timeout: 30 # seconds to wait for copilot-api to be ready
+
+storage:
+  db_path: data/harness.db

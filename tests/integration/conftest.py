@@ -77,6 +77,7 @@ async def client(mock_llm, monkeypatch, tmp_path):
     - Mocks litellm.acompletion
     """
     monkeypatch.setenv("SKIP_COPILOT_API", "1")
+    monkeypatch.setenv("SQLITE_DB_PATH", ":memory:")
     from src.config import PROJECT_ROOT
 
     test_log_dir = str(PROJECT_ROOT / "logs" / "test")
