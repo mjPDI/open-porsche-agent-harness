@@ -1,6 +1,6 @@
 # Developer Guide: SQLite Message Persistence
 
-**Status:** Planned — not yet implemented  
+**Status:** ✅ Implemented — committed on `feature/sqlite-persistence`  
 **Prerequisite reading:** `SESSION_HANDOFF.md`, `TECHNICAL_STATUS.md`
 
 ---
