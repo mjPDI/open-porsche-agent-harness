@@ -20,6 +20,8 @@ DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config.yml"
 
 @dataclass
 class LoggingConfig:
+    """Controls structlog output to files and console."""
+
     level: str = "INFO"
     dir: str = "logs"
     rotation_hours: int = 24
@@ -37,12 +39,17 @@ class LoggingConfig:
 
 @dataclass
 class ModelConfig:
+    """LLM model selection. The default may be overridden at startup by _select_model() based on copilot-api availability."""
+
     default: str = "claude-sonnet-4.6"
 
 
 @dataclass
 class ChannelConfig:
-    """Communication channel configuration."""
+    """Communication channel configuration.
+
+    respond_to controls which EventTypes trigger adapter.send() — unmatched events are silently ignored.
+    """
 
     adapter: str = "slack"
     respond_to: list[str] = field(default_factory=lambda: ["message"])
@@ -59,7 +66,11 @@ class CopilotConfig:
 
 @dataclass
 class ApprovalConfig:
-    """Approval flow configuration."""
+    """Approval flow configuration.
+
+    'actions' maps tool_name → approval_level (none|notify|require).
+    'default' is the fallback for tools not listed in 'actions'.
+    """
 
     default: str = "none"  # none | notify | require
     timeout_seconds: int = 180
@@ -67,12 +78,22 @@ class ApprovalConfig:
 
 
 @dataclass
+class StorageConfig:
+    """SQLite persistence. Set db_path to ':memory:' in tests."""
+
+    db_path: str = "data/harness.db"
+
+
+@dataclass
 class ServiceConfig:
+    """Top-level config aggregating all subsystems. Loaded once at startup."""
+
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     model: ModelConfig = field(default_factory=ModelConfig)
     channel: ChannelConfig = field(default_factory=ChannelConfig)
     approval: ApprovalConfig = field(default_factory=ApprovalConfig)
     copilot: CopilotConfig = field(default_factory=CopilotConfig)
+    storage: StorageConfig = field(default_factory=StorageConfig)
 
 
 def load_config(path: Path | None = None) -> ServiceConfig:
@@ -86,6 +107,7 @@ def load_config(path: Path | None = None) -> ServiceConfig:
         - LOG_RETENTION_COUNT → logging.retention_count
         - LOG_CONSOLE → logging.console
         - DEFAULT_MODEL → model.default
+        - SQLITE_DB_PATH → storage.db_path
     """
     import os
 
@@ -147,12 +169,21 @@ def load_config(path: Path | None = None) -> ServiceConfig:
         ),
     )
 
+    # Build storage config
+    stor_raw = raw.get("storage", {})
+    storage_config = StorageConfig(
+        db_path=os.environ.get("SQLITE_DB_PATH")
+        or stor_raw.get("db_path")
+        or "data/harness.db",
+    )
+
     return ServiceConfig(
         logging=logging_config,
         model=model_config,
         channel=channel_config,
         approval=approval_config,
         copilot=copilot_config,
+        storage=storage_config,
     )
 
 

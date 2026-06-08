@@ -25,6 +25,9 @@ from .config import LoggingConfig, ServiceConfig, load_config
 def setup_logging(config: ServiceConfig | None = None) -> None:
     """Initialize structured logging for the application.
 
+    Must be called exactly once at startup. Idempotent but clears all
+    handlers on re-init, so repeated calls reset the logging state.
+
     Args:
         config: Service configuration. If None, loads from config.yml.
     """
@@ -61,7 +64,8 @@ def setup_logging(config: ServiceConfig | None = None) -> None:
         console_handler.setLevel(getattr(logging, log_config.level, logging.INFO))
         root_logger.addHandler(console_handler)
 
-    # Tame noisy third-party loggers
+    # Tame noisy third-party loggers — Socket Mode reconnection and heartbeat
+    # chatter floods the logs at INFO; WARNING keeps only actionable messages.
     for name in ("slack_bolt", "slack_sdk", "slack_sdk.web", "slack_sdk.socket_mode"):
         logging.getLogger(name).setLevel(logging.WARNING)
 

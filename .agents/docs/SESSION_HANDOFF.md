@@ -1,107 +1,116 @@
-# Session Handoff — Integration Tests, Copilot Proxy Wiring & Slack Adapter
+# Session Handoff — Lazy Loading, Channel Dispatch & MCP Prep
 
-**Date:** 2026-05-29
-**Branch:** `feature/phase-1b-channel-adapters-approval`
-**Tests:** 144 passing, 0 failures
-**Knowledge graph:** Built at commit `366bf55` — 655 nodes, 1278 edges, 29 communities in `graphify-out/` (stale — run `graphify update` after committing)
+**Date:** 2026-06-08
+**Branch:** `feature/mcp-registry` (branched from `develop`)
+**Tests:** 207 passing, 0 failures
+**Previous session branch:** `feature/sqlite-persistence` (merged to develop)
 
 ---
 
 ## What was done this session
 
-### 1. Integration test audit & expansion (115 → 144 tests)
+### 1. Channel-aware adapter dispatch
 
-Audited the existing integration tests against the Phase 1B spec and the service logs. Found 9 missing spec tests, no end-to-end workflow tests, no queue contention tests, and no edge case coverage. Built all of it.
+- Added `channel_type` to `ChannelAdapter` base class — adapters now declare which channel they own.
+- `SlackAdapter` sets `channel_type = ChannelType.SLACK`.
+- New `_adapter_for(thread, adapter)` helper in `src/thread.py` — returns adapter only when `thread.channel_type` matches.
+- All `adapter.send()` calls in `_drain_queue` go through this filter.
+- **Fixed:** open-webui (OPENAI_COMPAT) threads no longer trigger Slack adapter send attempts.
 
-**New test files:**
+### 2. Lazy thread loading (replaced bulk restore)
 
-| File | Tests | What it covers |
-|------|-------|----------------|
-| `tests/integration/test_e2e_workflow.py` | 3 | Full webhook→approval→execution happy path, rejection→revised request→re-approval, multi-event conversation with adapter filtering |
-| `tests/integration/test_queue_contention.py` | 5 | Events queued during slow processing, mixed event types mid-processing, concurrent thread independence, events during approval wait, rapid-fire 10 messages |
-| `tests/integration/test_edge_cases.py` | 8 | Approve non-awaiting thread, double-approve, delete while awaiting, mid-processing events, empty/missing webhook payload, message to deleted thread, empty message content |
+- **Removed** `restore_threads()` from `ThreadManager` and from `main.py` lifespan.
+- **Added** `_load_thread(thread_id)` — loads a single thread from SQLite on demand, hydrates history, starts drain task.
+- `push_event()` tries `_load_thread()` before raising `KeyError`.
+- `get_history()` is now **async** — checks in-memory first, falls back to `store.get_history()` for cold threads.
+- **Result:** startup is instant regardless of how many threads exist in SQLite. Threads load only when accessed.
 
-**Tests added to existing files:**
+### 3. Delete purges SQLite
 
-| File | Tests added | What |
-|------|-------------|------|
-| `tests/integration/test_adapter_webhook.py` | +2 | Adapter sends on INTERRUPTED (via `HARD_INVOCATION_LIMIT=1` monkeypatch), adapter sends on exception |
-| `tests/integration/test_approval.py` | +6 | Approval timeout auto-reject (1s timeout), notify-level execute+notify, mixed approval holds batch, none-action executes immediately, timeout state transition, metadata preserved across events |
-| `tests/test_channel_adapter.py` | +5 | Send with mapping verifies `chat_postMessage` args, ignores own messages, inbound creates thread and maps, inbound reuses existing thread, strips bot mention |
+- Added `MessageStore.delete_thread()` — deletes messages and thread row.
+- `DELETE /threads/{id}` endpoint now calls `store.delete_thread()` in addition to clearing memory.
+- **Fixed:** deleted threads no longer resurrect via lazy loading.
 
-**Test removed:** `test_adapter_sends_on_error` — was patching `src.thread.run_event` directly, bypassing the service. `RunStatus.ERROR` is dead code in `_drain_queue` (no real code path produces it). The test was dishonest.
+### 4. OpenAI-compat lazy load fix
 
-### 2. Bug fix in `_handle_approval()` (`src/thread.py`)
+- `chat_completions` endpoint now uses `try/except KeyError` instead of `thread_id in manager._threads`.
+- `X-Thread-ID` continuity works across server restarts (thread loads from SQLite on first access).
 
-`_handle_approval()` wasn't handling `AWAITING_APPROVAL` results from `run_event` after a rejection-with-message. If a user rejected with "only create the first one" and the agent proposed revised tool calls, the thread stayed ACTIVE instead of entering `AWAITING_APPROVAL`. Fixed by checking `result.status` after the `run_event` call in the rejection path. The e2e workflow test `test_webhook_to_rejection_to_revised_request` covers this.
+### 5. Route hardening
 
-### 3. Test log hygiene
+- `approve` and `reject` endpoints use `try/except KeyError` from `push_event` instead of pre-checking `_threads` dict.
+- `get_history` endpoint falls back to store, only 404s when thread doesn't exist anywhere.
 
-- **Unit test logs isolated** — Added `_suppress_logging_for_unit_tests` autouse fixture in `tests/conftest.py`. Checks if test is in `tests/integration/`; if not, replaces root logger handlers with `NullHandler` at `CRITICAL` level. Unit tests no longer pollute the service log files.
-- **Auto-cleanup on test run** — Added `pytest_sessionstart` hook in `tests/conftest.py` that `shutil.rmtree`s `logs/test/` at the start of each run. Every test run starts with clean logs.
-- **Verified via logs** — Service logs now show only real service activity: 56 threads created, 82 events received, 59 completed, 20 entering approval, 9 granted, 6 rejected, 2 timed out, 1 interrupted, 2 processing failures. The math checks out.
+### 6. Stale data cleanup
 
-### 4. Copilot-api proxy wiring (`src/main.py`, `src/config.py`, `src/agent_runloop.py`, `src/thread.py`)
+- Purged 120 stale threads and 357 messages from `data/harness.db`.
 
-The harness was calling `litellm.acompletion` with no `api_base`, meaning it would try to hit Anthropic/OpenAI directly. The copilot-api subprocess (a reverse-engineered GitHub Copilot proxy) was being started but litellm wasn't pointed at it.
+### 7. Test updates (207 tests)
 
-**What changed:**
-
-- **`src/config.py`** — Added `CopilotConfig` dataclass (`port: int = 4141`, `startup_timeout: int = 30`). Wired into `ServiceConfig` and `load_config()`.
-- **`config.yml`** — Added `copilot:` section.
-- **`src/main.py`** — Complete rewrite of lifespan:
-  1. Copilot-api starts **before** ThreadManager (was after)
-  2. `_wait_for_copilot()` polls `GET /v1/models` every 0.5s until ready or timeout (30s)
-  3. Passes `--port` to copilot-api subprocess from config
-  4. ThreadManager gets `api_base=f"http://localhost:{port}/v1"`
-  5. Logs `server_started` with model and api_base
-- **`src/agent_runloop.py`** — `run_event()` accepts `api_base: str | None`. When set, passes `api_base` and `api_key="copilot"` (placeholder — copilot-api handles its own GitHub auth) to `litellm.acompletion`.
-- **`src/thread.py`** — `api_base` threaded through `ThreadManager.__init__` → `_drain_queue` → `run_event` and `_handle_approval`.
-
-### 5. Slack adapter — full implementation (`src/communication_channels/slack_adapter.py`)
-
-Replaced the stub with a working adapter using `slack_bolt` (Socket Mode for inbound) and `slack_sdk` (WebClient for outbound). Added both as dependencies (`slack-bolt==1.28.0`, `slack-sdk==3.42.0`).
-
-| Method | What it does |
-|--------|-------------|
-| `start()` | Creates `AsyncWebClient`, calls `auth_test()` to get bot user ID, builds Bolt app with `message` + `app_mention` handlers, starts Socket Mode WebSocket in background |
-| `stop()` | Closes Socket Mode connection, clears state |
-| `send()` | Looks up `thread_id` → `(channel, thread_ts)` mapping, calls `chat_postMessage` |
-| `_on_message()` | Ignores bot's own messages, strips `<@BOT_ID>` mentions, maps Slack `(channel, thread_ts)` to internal thread (creates new or reuses existing), pushes `MessageEvent` to ThreadManager |
-
-Tokens needed: `SLACK_BOT_TOKEN` (`xoxb-`) and `SLACK_APP_TOKEN` (`xapp-`). Both are available in the Slack app settings for "Agentic Workflow". Socket Mode must be enabled, and the app needs `message.channels` and `app_mention` event subscriptions.
+- `TestRestoreThreads` → `TestLazyLoading` — tests lazy load via `push_event` and API access.
+- `TestFullRestart` — updated for lazy loading (no restored-count assertions).
+- `test_thread_survives_in_store_after_delete` → `test_thread_deleted_from_store_after_delete`.
+- `FakeAdapter` sets `channel_type = ChannelType.HTTP_API`.
 
 ---
 
 ## Key decisions from this session
 
-1. **Integration tests must go through the real service** — No patching `run_event` or internal functions. The only mock boundary is `litellm.acompletion`. If a code path can't be triggered through the HTTP API with a mocked LLM, either it's dead code or the test doesn't belong in the integration suite.
+1. **Lazy > eager for thread loading** — bulk restore loaded every thread ever created into memory on startup (120+ coroutines). Lazy loading means only active threads consume resources.
 
-2. **`RunStatus.ERROR` is dead code** — `_drain_queue` handles it, but no code path in `run_event` produces it. Exceptions are caught by `_drain_queue` separately. Don't test it until there's a real production path.
+2. **Channel type on the adapter, not just the thread** — `_adapter_for()` compares `thread.channel_type == adapter.channel_type`. This is a simple gate now; multi-adapter dispatch can be added later if needed.
 
-3. **Service logs are test observability** — Each integration test boots a fresh app instance via the `client` fixture, producing real service logs in `logs/test/`. These logs prove the tests are exercising the full stack. Unit test logs are suppressed so they don't pollute.
+3. **Delete = hard delete from SQLite** — with lazy loading, soft delete would require filtering everywhere. Hard delete is simpler and correct. Audit logging can be added separately if needed.
 
-4. **Copilot-api is a dependency, not a feature** — The harness depends on copilot-api being up before it can process events. The lifespan waits for it. `api_base` is infrastructure config, not agent behavior. `SKIP_COPILOT_API=1` bypasses it for tests.
-
-5. **Socket Mode for Slack inbound** — Chosen over Events API because the harness runs on a laptop with VPN. No public URL needed. Outbound always uses WebClient regardless.
+4. **`get_history()` is async** — breaking change from prior session, but necessary since it may hit SQLite. All callers updated.
 
 ---
 
-## What's NOT built yet (next steps)
+## Cumulative architecture
 
-### Immediate (wiring)
-- **Wire SlackAdapter into `main.py` lifespan** — Start it when `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN` are present. Pass it to `ThreadManager`.
-- **Error message generation** — On ERROR/exception, `_drain_queue` sends a generic message. Plan calls for a lightweight LLM call to humanize it.
-- **Decide what to do with `RunStatus.ERROR`** — Either add a real code path that produces it (e.g., LLM content filter blocks, auth failures) or remove the handling from `_drain_queue`.
+### Source files (15 modules)
 
-### Bigger gaps (Phase 1 plan)
-- SQLite persistence (threads are in-memory — server restart loses everything)
-- MCP Registry & Connection Manager (only static tools exist)
+| File | Purpose |
+|------|---------|
+| `src/main.py` | Lifespan: copilot-api subprocess, store, ThreadManager, Slack adapter |
+| `src/thread.py` | Thread, `_drain_queue`, `_adapter_for`, `_load_thread`, ThreadManager |
+| `src/store.py` | MessageStore (aiosqlite, WAL, threads + messages tables) |
+| `src/agent_runloop.py` | `run_event` invocation loop, approval logic |
+| `src/openai_compat.py` | `/v1/chat/completions` and `/v1/models` endpoints |
+| `src/routes.py` | HTTP API: threads, messages, cron, approve/reject, webhooks |
+| `src/events.py` | Event, EventType, ChannelType enums |
+| `src/config.py` | YAML config + env var overrides |
+| `src/tools.py` | Static tool registry, system tool execution |
+| `src/prompts.py` | System prompt loading per event type |
+| `src/logger.py` | Structlog setup, file rotation |
+| `src/communication_channels/base.py` | Abstract ChannelAdapter (channel_type, respond_to) |
+| `src/communication_channels/slack_adapter.py` | Slack Socket Mode adapter |
+
+### Test files (22 files, 207 tests)
+
+| Category | Files | Tests |
+|----------|-------|-------|
+| Unit tests | 8 files | ~80 |
+| Integration tests | 10 files | ~127 |
+
+---
+
+## What's NOT built yet
+
+### Next up: MCP Registry & Connection Manager
+- Dynamic tool discovery via MCP protocol
+- Currently only static tools exist in `src/tools.py`
+- Need: registry, connection lifecycle, tool schema fetching
+
+### After MCP
+- Event subscription model (threads subscribe to named event sources)
+- Slack markdown formatting
+- Web chat UI (React)
 - Workflow model & state machine
 - Context window management (3-layer)
 - Task registry with composable stages
-- Jira MCP server for the inaugural use case
-- System prompt engineering for summarization + ticket drafting
+- Jira MCP server (inaugural use case)
+- System prompt engineering
 - Docker Compose
 - Admin TUI
 
@@ -113,34 +122,24 @@ Tokens needed: `SLACK_BOT_TOKEN` (`xoxb-`) and `SLACK_APP_TOKEN` (`xapp-`). Both
 # Install
 uv sync
 
-# Run tests (logs auto-cleaned, 144 tests)
-uv run pytest -v
+# Run tests (207 tests)
+SKIP_COPILOT_API=1 uv run pytest -v
 
-# Run server with copilot-api proxy
-uv run uvicorn src.main:app --reload
+# Run server with copilot-api
+source .env && uv run uvicorn src.main:app --host 127.0.0.1 --port 8000
 
-# Run server without copilot-api (no LLM calls)
+# Run server without copilot-api
 SKIP_COPILOT_API=1 uv run uvicorn src.main:app --reload
 
-# Test the API manually
-curl -s -X POST http://localhost:8000/threads \
-  -H "Content-Type: application/json" \
-  -d '{"content": "Hello!"}'
+# Test with open-webui
+docker run -d -p 3000:8080 \
+  -e OPENAI_API_BASE_URL=http://host.docker.internal:8000/v1 \
+  -e OPENAI_API_KEY=unused \
+  ghcr.io/open-webui/open-webui:main
 
-# Query the knowledge graph
-PYTHON=$(cat graphify-out/.graphify_python) && $PYTHON -m graphify query "your question"
-
-# Update the graph after code changes
-PYTHON=$(cat graphify-out/.graphify_python) && $PYTHON -m graphify update
+# Export OpenAPI spec
+uv run python scripts/export_openapi.py
 ```
-
-### Key files to read first
-- `.agents/docs/PHASE_1B_PLAN.md` — full design spec with integration test matrix
-- `.agents/docs/TECHNICAL_STATUS.md` — architecture overview and use cases
-- `src/main.py` — lifespan (copilot-api startup, ThreadManager init)
-- `src/thread.py` — `_drain_queue`, `_handle_approval`, `ThreadManager`
-- `src/communication_channels/slack_adapter.py` — full Slack adapter implementation
-- `tests/integration/conftest.py` — how integration tests boot the service
 
 ### Conventions
 - `from __future__ import annotations` at top of every module
@@ -150,15 +149,5 @@ PYTHON=$(cat graphify-out/.graphify_python) && $PYTHON -m graphify update
 - Type hints everywhere, concise docstrings
 - Tests: pytest + pytest-asyncio, `asyncio_mode = "auto"`, class-based for integration tests
 - Integration tests go through the HTTP API with `litellm.acompletion` as the only mock boundary
-- Service logs in `logs/test/` are auto-cleaned per run; unit test logging is suppressed
-
-### Service log verification
-After running tests, check the logs to verify real service activity:
-```bash
-grep -r -c 'thread_created' logs/test/ | awk -F: '{s+=$2}END{print "threads:", s}'
-grep -r -c 'awaiting_approval' logs/test/ | awk -F: '{s+=$2}END{print "approvals:", s}'
-grep -r -c 'approval_granted' logs/test/ | awk -F: '{s+=$2}END{print "granted:", s}'
-grep -r -c 'approval_rejected' logs/test/ | awk -F: '{s+=$2}END{print "rejected:", s}'
-grep -r -c 'approval_timeout' logs/test/ | awk -F: '{s+=$2}END{print "timeouts:", s}'
-```
-Expected: 56 threads, 20 approvals, 9 granted, 6 rejected, 2 timeouts.
+- `SQLITE_DB_PATH=:memory:` in tests, file-backed in production
+- `SKIP_COPILOT_API=1` skips copilot-api subprocess (used in tests)

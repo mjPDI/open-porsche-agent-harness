@@ -1,3 +1,5 @@
+"""Slack integration via Socket Mode (inbound) and WebClient (outbound)."""
+
 from __future__ import annotations
 
 import asyncio
@@ -8,7 +10,7 @@ from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
 from slack_bolt.async_app import AsyncApp
 from slack_sdk.web.async_client import AsyncWebClient
 
-from src.events import EventType, MessageEvent
+from src.events import ChannelType, EventType, MessageEvent
 
 from .base import ChannelAdapter
 
@@ -24,6 +26,12 @@ class SlackAdapter(ChannelAdapter):
         app_token: str,
         respond_to: set[EventType] | None = None,
     ) -> None:
+        """Initialize the Slack adapter.
+
+        Maintains a bidirectional mapping between Slack coordinates (channel, thread_ts)
+        and internal thread IDs. These maps are rebuilt from SQLite on restart in start().
+        """
+        self.channel_type = ChannelType.SLACK
         self.bot_token = bot_token
         self.app_token = app_token
         self.respond_to = respond_to or {EventType.MESSAGE}
@@ -39,7 +47,10 @@ class SlackAdapter(ChannelAdapter):
         self._thread_to_slack: dict[str, tuple[str, str]] = {}
 
     async def start(self, thread_manager: Any) -> None:
-        """Connect to Slack via Socket Mode and start listening for messages."""
+        """Connect to Slack via Socket Mode and start listening for messages.
+
+        Startup sequence: auth_test → bolt app → socket mode → mapping recovery from store.
+        """
         self._thread_manager = thread_manager
         self._web_client = AsyncWebClient(token=self.bot_token)
 
@@ -62,6 +73,26 @@ class SlackAdapter(ChannelAdapter):
         self._socket_handler = AsyncSocketModeHandler(bolt_app, self.app_token)
         asyncio.create_task(self._socket_handler.start_async())
 
+        # Rebuild Slack thread mappings from store
+        if (
+            self._thread_manager
+            and hasattr(self._thread_manager, "store")
+            and self._thread_manager.store
+        ):
+            slack_threads = await self._thread_manager.store.list_threads(
+                channel_type=ChannelType.SLACK
+            )
+            for row in slack_threads:
+                if row.get("channel_ref"):
+                    channel, thread_ts = row["channel_ref"].split(":", 1)
+                    slack_key = (channel, thread_ts)
+                    self._slack_to_thread[slack_key] = row["id"]
+                    self._thread_to_slack[row["id"]] = slack_key
+            logger.info(
+                "slack_adapter.mappings_restored",
+                count=len(self._slack_to_thread),
+            )
+
         logger.info(
             "slack_adapter.started",
             bot_user_id=self._bot_user_id,
@@ -76,7 +107,11 @@ class SlackAdapter(ChannelAdapter):
         logger.info("slack_adapter.stopped")
 
     async def send(self, thread_id: str, content: str) -> None:
-        """Post a message to the Slack thread mapped to the given internal thread."""
+        """Post a message to the Slack thread mapped to the given internal thread.
+
+        Unmapped thread_ids are silently logged and skipped — the thread may have
+        been created via the HTTP API, not Slack.
+        """
         if not self._web_client:
             logger.warning("slack_adapter.send.not_connected")
             return
@@ -100,7 +135,12 @@ class SlackAdapter(ChannelAdapter):
         )
 
     async def _on_message(self, event: dict) -> None:
-        """Handle an inbound Slack message event."""
+        """Handle an inbound Slack message event.
+
+        Flow: ignore self → strip mention → look up or create thread → push event.
+        KeyError from push_event means the thread was deleted from the store;
+        the stale mapping is cleaned up and a fresh thread is created.
+        """
         # Ignore our own messages
         if event.get("bot_id") or event.get("user") == self._bot_user_id:
             return
@@ -125,7 +165,9 @@ class SlackAdapter(ChannelAdapter):
             internal_event = MessageEvent(text)
             try:
                 await self._thread_manager.push_event(
-                    internal_event, thread_id=thread_id
+                    internal_event,
+                    thread_id=thread_id,
+                    channel_type=ChannelType.SLACK,
                 )
             except KeyError:
                 # Thread was deleted, clean up mapping and create new
@@ -136,7 +178,12 @@ class SlackAdapter(ChannelAdapter):
         if not thread_id:
             # New conversation — create thread and register mapping
             internal_event = MessageEvent(text)
-            thread_id = await self._thread_manager.push_event(internal_event)
+            channel_ref = f"{channel}:{thread_ts}"
+            thread_id = await self._thread_manager.push_event(
+                internal_event,
+                channel_type=ChannelType.SLACK,
+                channel_ref=channel_ref,
+            )
 
             # Store bidirectional mapping
             self._slack_to_thread[slack_key] = thread_id

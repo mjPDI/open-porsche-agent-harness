@@ -17,13 +17,16 @@ import json
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
-# A tool handler receives parsed arguments and returns a result string.
+# Sync or async callable that receives parsed kwargs and returns a result string.
 ToolHandler = Callable[..., Awaitable[str] | str]
 
 
 @dataclass
 class ToolDefinition:
-    """One tool the agent can invoke."""
+    """One tool the agent can invoke.
+
+    Registered in STATIC_TOOLS at module load time; use conftest.register_tool in tests.
+    """
 
     name: str
     description: str
@@ -46,6 +49,7 @@ class ToolDefinition:
 # Static tools — add new tools here
 # ---------------------------------------------------------------------------
 
+# Populated at import time. Tests use conftest.register_tool to temporarily add tools.
 STATIC_TOOLS: list[ToolDefinition] = [
     # Example:
     # ToolDefinition(
@@ -78,7 +82,7 @@ def get_tool(name: str) -> ToolDefinition | None:
 
 
 def _tool_result(tool_call_id: str, content: str) -> dict[str, Any]:
-    """Build a tool result message for the LLM."""
+    """Build a tool result message matching the OpenAI tool result format expected by litellm."""
     return {
         "role": "tool",
         "tool_call_id": tool_call_id,
@@ -89,7 +93,10 @@ def _tool_result(tool_call_id: str, content: str) -> dict[str, Any]:
 async def execute_system_tool_call(
     tool_call: Any,
 ) -> dict[str, Any]:
-    """Run a single static/system-level tool call and return the message for the LLM."""
+    """Run a single static/system-level tool call and return the message for the LLM.
+
+    Handles both sync and async handlers transparently via iscoroutine check.
+    """
     name = tool_call.function.name
     raw_args = tool_call.function.arguments
 

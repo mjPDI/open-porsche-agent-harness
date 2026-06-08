@@ -1,3 +1,12 @@
+"""FastAPI application entry point.
+
+The ``lifespan`` context manager owns the full dependency graph: copilot-api
+subprocess, model selection, Slack adapter, SQLite store, and ThreadManager.
+Everything is started (and torn down) there.
+"""
+
+from __future__ import annotations
+
 import asyncio
 import os
 import signal
@@ -14,6 +23,7 @@ from .events import EventType
 from .logger import setup_logging
 from .openai_compat import router as openai_router
 from .routes import hooks_router, router
+from .store import MessageStore
 from .thread import ThreadManager
 
 logger = structlog.get_logger()
@@ -21,19 +31,27 @@ logger = structlog.get_logger()
 COPILOT_API_DIR = Path(__file__).resolve().parent.parent / "copilot-api"
 
 
-# Models we prefer, in descending priority
+# Copilot-api model IDs in descending priority.  These are *not* litellm
+# names — the ``openai/`` routing prefix is added at call time in
+# agent_runloop.py.
 MODEL_PREFERENCE = [
     "claude-opus-4.6",
     "claude-sonnet-4.6",
 ]
 
+# Auto-generated at startup so developers can see which models the running
+# copilot-api instance actually exposes, without hitting the API themselves.
 MODELS_DOC_PATH = (
     Path(__file__).resolve().parent.parent / ".agents" / "docs" / "COPILOT_MODELS.md"
 )
 
 
 async def _wait_for_copilot(base_url: str, timeout: int) -> None:
-    """Poll copilot-api until it responds or timeout expires."""
+    """Poll copilot-api /v1/models every 0.5 s until it returns 200.
+
+    This is the startup gate — no other service initialisation proceeds
+    until copilot-api is confirmed healthy.
+    """
     async with httpx.AsyncClient() as client:
         for _ in range(timeout * 2):  # poll every 0.5s
             try:
@@ -50,7 +68,11 @@ async def _wait_for_copilot(base_url: str, timeout: int) -> None:
 
 
 async def _fetch_available_models(base_url: str) -> list[dict]:
-    """Fetch the model list from copilot-api and save to docs."""
+    """Fetch the model list from copilot-api.
+
+    Side-effect: writes ``MODELS_DOC_PATH`` via :func:`_save_models_doc`
+    so the available-model reference doc is always up-to-date.
+    """
     async with httpx.AsyncClient() as client:
         resp = await client.get(f"{base_url}/v1/models")
         resp.raise_for_status()
@@ -83,8 +105,11 @@ def _save_models_doc(models: list[dict]) -> None:
 def _select_model(models: list[dict], configured_default: str) -> str:
     """Pick the best model from the available list.
 
-    Uses MODEL_PREFERENCE order first, then falls back to the configured
-    default if it exists in the list.
+    Fallback chain:
+      1. First match in ``MODEL_PREFERENCE``.
+      2. ``configured_default`` if it appears in the available list.
+      3. ``configured_default`` even if absent — we let the call fail at
+         request time rather than refusing to start.
     """
     available_ids = {m["id"] for m in models}
     for preferred in MODEL_PREFERENCE:
@@ -98,6 +123,19 @@ def _select_model(models: list[dict], configured_default: str) -> str:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    """Manage all service dependencies for the FastAPI app.
+
+    Startup order:
+      1. Config & logging
+      2. copilot-api subprocess (node)
+      3. Model selection (from copilot-api's advertised list)
+      4. Slack adapter (if tokens present)
+      5. SQLite message store
+      6. ThreadManager
+
+    Shutdown is the reverse.  Set ``SKIP_COPILOT_API=1`` to bypass
+    steps 2-3 (used by the test suite to run against mocks).
+    """
     config = load_config()
     setup_logging(config)
 
@@ -122,7 +160,8 @@ async def lifespan(app: FastAPI):
         )
         app.state.copilot_process = process
 
-        # Stream copilot-api logs
+        # Stream copilot-api stdout/stderr into structlog so child-process
+        # output appears in the harness's own log stream.
         async def pipe_output(stream, prefix: str):
             async for line in stream:
                 logger.info(
@@ -167,11 +206,17 @@ async def lifespan(app: FastAPI):
             respond_to=respond_to,
         )
 
+    # Initialize message store
+    store = MessageStore(config.storage.db_path)
+    await store.init()
+    app.state.store = store
+
     # Initialize thread manager with the proxy URL
     app.state.thread_manager = ThreadManager(
         model=model,
         api_base=api_base,
         adapter=adapter,
+        store=store,
     )
 
     # Start adapter after ThreadManager so it can push events
@@ -184,6 +229,7 @@ async def lifespan(app: FastAPI):
         model=model,
         api_base=api_base or "direct",
         slack=adapter is not None,
+        db=config.storage.db_path,
     )
 
     yield
@@ -192,6 +238,7 @@ async def lifespan(app: FastAPI):
     if adapter:
         await adapter.stop()
     await app.state.thread_manager.shutdown()
+    await store.close()
 
     if process is not None:
         process.send_signal(signal.SIGTERM)
@@ -204,7 +251,16 @@ async def lifespan(app: FastAPI):
         task.cancel()
 
 
-app = FastAPI(lifespan=lifespan)
+app = FastAPI(
+    title="Agentic Workflows Harness",
+    version="0.2.0",
+    description=(
+        "Agent harness for agentic workflows. Manages conversation threads, "
+        "routes events through an LLM invocation loop, and bridges to "
+        "communication channels (Slack, HTTP, OpenAI-compatible UIs)."
+    ),
+    lifespan=lifespan,
+)
 app.include_router(router)
 app.include_router(hooks_router)
 app.include_router(openai_router)
