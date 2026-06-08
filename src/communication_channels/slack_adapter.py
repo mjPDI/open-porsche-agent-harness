@@ -31,6 +31,7 @@ class SlackAdapter(ChannelAdapter):
         Maintains a bidirectional mapping between Slack coordinates (channel, thread_ts)
         and internal thread IDs. These maps are rebuilt from SQLite on restart in start().
         """
+        self.channel_type = ChannelType.SLACK
         self.bot_token = bot_token
         self.app_token = app_token
         self.respond_to = respond_to or {EventType.MESSAGE}

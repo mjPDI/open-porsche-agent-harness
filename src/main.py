@@ -219,11 +219,6 @@ async def lifespan(app: FastAPI):
         store=store,
     )
 
-    # Restore threads from SQLite (conversations survive restarts)
-    restored = await app.state.thread_manager.restore_threads()
-    if restored:
-        logger.info("threads_restored_at_startup", count=restored)
-
     # Start adapter after ThreadManager so it can push events
     if adapter:
         await adapter.start(app.state.thread_manager)

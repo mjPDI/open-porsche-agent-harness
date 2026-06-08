@@ -1,6 +1,6 @@
 # Available Copilot Proxy Models
 
-*Auto-generated at server startup — 2026-05-29 23:16:48 UTC*
+*Auto-generated at server startup — 2026-06-08 19:39:10 UTC*
 
 | ID | Display Name | Owner |
 |---|---|---|
@@ -9,6 +9,7 @@
 | `claude-opus-4.8` | Claude Opus 4.8 | Anthropic |
 | `claude-sonnet-4.6` | Claude Sonnet 4.6 | Anthropic |
 | `gemini-3.1-pro-preview` | Gemini 3.1 Pro | Google |
+| `gemini-3.5-flash` | Gemini 3.5 Flash | Google |
 | `gpt-5.3-codex` | GPT-5.3-Codex | OpenAI |
 | `gpt-5.4` | GPT-5.4 | OpenAI |
 | `gpt-5.5` | GPT-5.5 | OpenAI |

@@ -117,6 +117,15 @@ class Thread:
             )
 
 
+def _adapter_for(
+    thread: Thread, adapter: ChannelAdapter | None
+) -> ChannelAdapter | None:
+    """Return *adapter* only if it owns this thread's channel type, else None."""
+    if adapter is None:
+        return None
+    return adapter if thread.channel_type == adapter.channel_type else None
+
+
 async def _drain_queue(
     thread: Thread,
     model: str,
@@ -135,6 +144,8 @@ async def _drain_queue(
     IMPORTANT: task_done() MUST be called on every code path that calls
     queue.get(), otherwise queue.join() will deadlock callers.
     """
+    # Resolve once: only dispatch to the adapter if this thread belongs to it.
+    out = _adapter_for(thread, adapter)
     while True:
         # --- Approval wait with timeout ---
         if thread.state == ThreadState.AWAITING_APPROVAL:
@@ -148,17 +159,15 @@ async def _drain_queue(
                 )
                 thread.pending_approval = None
                 thread.state = ThreadState.ACTIVE
-                if adapter:
-                    await adapter.send(
+                if out:
+                    await out.send(
                         thread.id,
                         "Approval timed out \u2014 no action was taken.",
                     )
                 continue
 
             # Resolve approval
-            await _handle_approval(
-                thread, event, model, adapter, approval_config, api_base
-            )
+            await _handle_approval(thread, event, model, out, approval_config, api_base)
             thread._queue.task_done()
             continue
 
@@ -186,12 +195,12 @@ async def _drain_queue(
                     event_type=event.type,
                     steps=result.steps_taken,
                 )
-                if adapter and event.type in adapter.respond_to:
-                    await adapter.send(thread.id, result.content)
+                if out and event.type in out.respond_to:
+                    await out.send(thread.id, result.content)
                 # Notify for any notify-level tool calls
-                if adapter and result.notify_actions:
+                if out and result.notify_actions:
                     actions = ", ".join(result.notify_actions)
-                    await adapter.send(
+                    await out.send(
                         thread.id,
                         f"Executed: {actions}",
                     )
@@ -202,15 +211,15 @@ async def _drain_queue(
                     steps=result.steps_taken,
                     pending_tool_calls=result.pending_tool_calls,
                 )
-                if adapter:
-                    await adapter.send(
+                if out:
+                    await out.send(
                         thread.id,
                         "Processing was interrupted \u2014 the agent hit its step limit.",
                     )
             elif result.status == RunStatus.ERROR:
                 logger.error("agent_error", thread_id=thread.id, content=result.content)
-                if adapter:
-                    await adapter.send(
+                if out:
+                    await out.send(
                         thread.id,
                         "Something went wrong processing your request.",
                     )
@@ -222,14 +231,14 @@ async def _drain_queue(
                     thread_id=thread.id,
                     pending=len(result.pending_tool_calls),
                 )
-                if adapter:
-                    await adapter.send(thread.id, result.content)
+                if out:
+                    await out.send(thread.id, result.content)
         except Exception:
             logger.exception(
                 "event_processing_failed", thread_id=thread.id, event_id=event.id
             )
-            if adapter:
-                await adapter.send(
+            if out:
+                await out.send(
                     thread.id,
                     "Something went wrong processing your request.",
                 )
@@ -376,6 +385,43 @@ class ThreadManager:
         logger.info("thread_created", thread_id=thread_id)
         return thread
 
+    async def _load_thread(self, thread_id: str) -> Thread | None:
+        """Lazily load a thread from SQLite into memory.
+
+        Returns the hydrated Thread (with history and a running drain task),
+        or None if the thread doesn't exist in the store.
+        """
+        if not self.store:
+            return None
+
+        row = await self.store.get_thread(thread_id)
+        if row is None:
+            return None
+
+        history = await self.store.get_history(thread_id)
+        thread = Thread(
+            id=thread_id,
+            history=history,
+            channel_type=row.get("channel_type", ChannelType.HTTP_API),
+            channel_ref=row.get("channel_ref"),
+            _store=self.store,
+        )
+        if row.get("metadata"):
+            thread.metadata = row["metadata"]
+
+        thread._task = asyncio.create_task(
+            _drain_queue(
+                thread,
+                self.model,
+                adapter=self.adapter,
+                approval_config=self.approval_config,
+                api_base=self.api_base,
+            )
+        )
+        self._threads[thread_id] = thread
+        logger.info("thread_loaded", thread_id=thread_id)
+        return thread
+
     async def push_event(
         self,
         event: Event,
@@ -399,7 +445,8 @@ class ThreadManager:
             The thread ID (newly created or existing).
 
         Raises:
-            KeyError: If ``thread_id`` is provided but doesn't exist.
+            KeyError: If ``thread_id`` is provided but doesn't exist
+                in memory or in the store.
         """
         if thread_id is None:
             thread = await self._create_thread(
@@ -408,6 +455,8 @@ class ThreadManager:
             )
         else:
             thread = self._threads.get(thread_id)
+            if thread is None:
+                thread = await self._load_thread(thread_id)
             if thread is None:
                 raise KeyError(f"Thread '{thread_id}' not found")
 
@@ -419,10 +468,17 @@ class ThreadManager:
         if thread_id in self._threads:
             await self._threads[thread_id]._queue.join()
 
-    def get_history(self, thread_id: str) -> list[dict[str, Any]]:
-        """Return the conversation history for a thread."""
+    async def get_history(self, thread_id: str) -> list[dict[str, Any]]:
+        """Return the conversation history for a thread.
+
+        Checks in-memory threads first (includes tool_call metadata).
+        Falls back to SQLite for threads not currently loaded — this
+        avoids hydrating a full Thread just to read history.
+        """
         if thread_id in self._threads:
             return self._threads[thread_id].history
+        if self.store:
+            return await self.store.get_history(thread_id)
         return []
 
     async def shutdown(self) -> None:
@@ -435,66 +491,3 @@ class ThreadManager:
             if thread._task:
                 thread._task.cancel()
         self._threads.clear()
-
-    async def restore_threads(self) -> int:
-        """Reload threads and their history from SQLite.
-
-        Rebuilds in-memory Thread objects with their conversation history
-        and starts a fresh drain task for each. Restored threads are ready
-        to receive new events immediately.
-
-        The restored history is the simplified {role, content} format from
-        SQLite — tool_call metadata is not preserved across restarts. This
-        is sufficient for conversational context but not for replaying
-        mid-flight tool calls.
-
-        Returns:
-            The number of threads restored.
-        """
-        if not self.store:
-            return 0
-
-        stored_threads = await self.store.list_threads()
-        count = 0
-
-        for row in stored_threads:
-            thread_id = row["id"]
-
-            # Skip if already loaded (shouldn't happen, but defensive)
-            if thread_id in self._threads:
-                continue
-
-            # Load message history from SQLite
-            history = await self.store.get_history(thread_id)
-
-            # Rebuild the Thread object
-            thread = Thread(
-                id=thread_id,
-                history=history,
-                channel_type=row.get("channel_type", ChannelType.HTTP_API),
-                channel_ref=row.get("channel_ref"),
-                _store=self.store,
-            )
-
-            # Restore metadata if present
-            if row.get("metadata"):
-                thread.metadata = row["metadata"]
-
-            # Start a fresh drain task so the thread can receive new events
-            thread._task = asyncio.create_task(
-                _drain_queue(
-                    thread,
-                    self.model,
-                    adapter=self.adapter,
-                    approval_config=self.approval_config,
-                    api_base=self.api_base,
-                )
-            )
-
-            self._threads[thread_id] = thread
-            count += 1
-
-        if count:
-            logger.info("threads_restored", count=count)
-
-        return count

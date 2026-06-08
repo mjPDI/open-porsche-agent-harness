@@ -6,7 +6,7 @@ import asyncio
 
 import src.agent_runloop
 from src.communication_channels.base import ChannelAdapter
-from src.events import EventType
+from src.events import ChannelType, EventType
 from tests.integration.conftest import FakeFunction, FakeToolCall, make_tool_response
 
 
@@ -14,6 +14,7 @@ class FakeAdapter(ChannelAdapter):
     """Test adapter that records send() calls."""
 
     def __init__(self, respond_to: set[EventType] | None = None):
+        self.channel_type = ChannelType.HTTP_API
         self.respond_to = respond_to or {EventType.MESSAGE}
         self.sent: list[tuple[str, str]] = []
         self._started = False

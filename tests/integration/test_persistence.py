@@ -198,10 +198,10 @@ class TestPersistence:
         )
 
     # ------------------------------------------------------------------ #
-    # Delete does not remove from store
+    # Delete removes from store (prevents lazy-load resurrection)
     # ------------------------------------------------------------------ #
 
-    async def test_thread_survives_in_store_after_delete(self, client, mock_llm):
+    async def test_thread_deleted_from_store_after_delete(self, client, mock_llm):
         resp = await client.post("/threads", json={"content": "persist me"})
         thread_id = resp.json()["thread_id"]
         await _wait_for_thread(client, thread_id)
@@ -214,14 +214,13 @@ class TestPersistence:
         resp = await client.get("/threads")
         assert thread_id not in resp.json()["threads"]
 
-        # Verify still in SQLite store
+        # Verify also gone from SQLite store
         store = _get_store(client)
         thread = await store.get_thread(thread_id)
-        assert thread is not None
-        assert thread["id"] == thread_id
+        assert thread is None
 
         history = await store.get_history(thread_id)
-        assert len(history) >= 2
+        assert len(history) == 0
 
 
 class TestMultiTurnCompletions:
@@ -300,84 +299,84 @@ class TestMultiTurnCompletions:
         assert new_thread_id != "nonexistent-thread-id"
 
 
-class TestRestoreThreads:
-    """Unit tests for ThreadManager.restore_threads().
+class TestLazyLoading:
+    """Tests for ThreadManager lazy loading from SQLite.
 
-    These test the restoration method in isolation — they clear the in-memory
-    thread dict and call restore_threads() on the same process with the same
-    :memory: DB connection still open. This proves the method reads from SQLite
-    correctly, but does NOT simulate a real server restart (see test_restart.py
-    for true lifecycle tests with a file-backed DB).
+    These test that when a thread is not in memory but exists in SQLite,
+    push_event() and get_history() will lazily load it on demand.  Tests
+    clear the in-memory thread dict (simulating eviction) and verify that
+    operations still work by loading from the store.
     """
 
-    async def test_thread_restored_after_clear(self, client, mock_llm):
-        """Create a thread, clear memory, restore from SQLite, verify it's back."""
-        mock_llm.return_value = make_text_response("Hello!")
+    async def test_lazy_load_on_push_event(self, client, mock_llm):
+        """push_event() lazy-loads a thread from SQLite when not in memory."""
+        mock_llm.side_effect = [
+            make_text_response("Hello!"),
+            make_text_response("Loaded!"),
+        ]
 
         # Create a thread and wait for the agent to respond
         resp = await client.post("/threads", json={"content": "remember me"})
         thread_id = resp.json()["thread_id"]
         await _wait_for_thread(client, thread_id)
 
-        # Simulate restart: cancel all tasks and clear in-memory state
+        # Evict from memory
         manager = _get_manager(client)
         for t in manager._threads.values():
             if t._task:
                 t._task.cancel()
         manager._threads.clear()
-
-        # Verify the thread is gone from memory
         assert thread_id not in manager._threads
 
-        # Restore from SQLite
-        restored = await manager.restore_threads()
-        assert restored >= 1
-        assert thread_id in manager._threads
+        # push_event should lazy-load the thread from SQLite
+        from src.events import MessageEvent
 
-        # Verify history was restored
-        history = manager.get_history(thread_id)
+        event = MessageEvent("after eviction")
+        await manager.push_event(event, thread_id=thread_id)
+        await manager.wait_for_thread(thread_id)
+
+        # Thread should now be back in memory with full history
+        assert thread_id in manager._threads
+        history = await manager.get_history(thread_id)
         assert len(history) >= 2
         roles = [m["role"] for m in history]
         assert "user" in roles
         assert "assistant" in roles
 
-    async def test_restored_thread_can_receive_new_messages(self, client, mock_llm):
-        """After restoration, the thread's drain task is alive and can process events."""
+    async def test_new_message_to_evicted_thread(self, client, mock_llm):
+        """A new message can be sent to a thread not in memory; push_event lazy-loads it."""
         mock_llm.side_effect = [
-            make_text_response("Before restart"),
-            make_text_response("After restart"),
+            make_text_response("Before eviction"),
+            make_text_response("After eviction"),
         ]
 
-        # Create thread
+        # Create thread and let it process
         resp = await client.post("/threads", json={"content": "initial"})
         thread_id = resp.json()["thread_id"]
         await _wait_for_thread(client, thread_id)
 
-        # Simulate restart
+        # Evict from memory
         manager = _get_manager(client)
         for t in manager._threads.values():
             if t._task:
                 t._task.cancel()
         manager._threads.clear()
 
-        # Restore
-        await manager.restore_threads()
-
-        # Send a new message to the restored thread
+        # Send a new message — triggers lazy load from SQLite
         from src.events import MessageEvent
 
-        event = MessageEvent("after restart")
+        event = MessageEvent("after eviction")
         await manager.push_event(event, thread_id=thread_id)
         await manager.wait_for_thread(thread_id)
 
-        # Verify the new message was processed
-        history = manager.get_history(thread_id)
+        # Verify the new message was processed alongside old history
+        history = await manager.get_history(thread_id)
         contents = [m["content"] for m in history]
-        assert "after restart" in contents
-        assert "After restart" in contents
+        assert "after eviction" in contents
+        assert "After eviction" in contents
 
-    async def test_multiple_threads_restored(self, client, mock_llm):
-        """Multiple threads are all restored correctly."""
+    async def test_multiple_threads_lazy_loaded(self, client, mock_llm):
+        """Multiple evicted threads can each be lazy-loaded independently."""
         mock_llm.side_effect = [
             make_text_response("Reply A"),
             make_text_response("Reply B"),
@@ -394,26 +393,26 @@ class TestRestoreThreads:
         for tid in thread_ids:
             await _wait_for_thread(client, tid)
 
-        # Simulate restart
+        # Evict all from memory
         manager = _get_manager(client)
         for t in manager._threads.values():
             if t._task:
                 t._task.cancel()
         manager._threads.clear()
 
-        # Restore
-        restored = await manager.restore_threads()
-        assert restored == 3
-
-        # All three should be back with history
+        # Lazy-load each by accessing history via the API
         for tid in thread_ids:
-            assert tid in manager._threads
-            history = manager.get_history(tid)
+            resp = await client.get(f"/threads/{tid}/history")
+            assert resp.status_code == 200
+            history = resp.json()
             assert len(history) >= 2
 
-    async def test_channel_type_preserved_after_restore(self, client, mock_llm):
-        """Channel type survives the restart cycle."""
-        mock_llm.return_value = make_text_response("Compat reply")
+    async def test_channel_type_preserved_after_lazy_load(self, client, mock_llm):
+        """Channel type survives eviction and lazy load via push_event."""
+        mock_llm.side_effect = [
+            make_text_response("Compat reply"),
+            make_text_response("Still compat"),
+        ]
 
         # Create via completions endpoint (channel_type = openai_compat)
         resp = await client.post(
@@ -422,22 +421,26 @@ class TestRestoreThreads:
         )
         thread_id = resp.headers["x-thread-id"]
 
-        # Simulate restart
+        # Evict from memory
         manager = _get_manager(client)
         for t in manager._threads.values():
             if t._task:
                 t._task.cancel()
         manager._threads.clear()
 
-        # Restore
-        await manager.restore_threads()
+        # Lazy-load via push_event
+        from src.events import MessageEvent
 
-        # Verify channel type survived
+        event = MessageEvent("check channel type")
+        await manager.push_event(event, thread_id=thread_id)
+        await manager.wait_for_thread(thread_id)
+
+        # Verify channel type survived the eviction + lazy load
         thread = manager._threads[thread_id]
         assert thread.channel_type == "openai_compat"
 
-    async def test_restored_history_content_matches(self, client, mock_llm):
-        """The actual message content is preserved through the restart cycle."""
+    async def test_lazy_loaded_history_content_matches(self, client, mock_llm):
+        """The actual message content is correct after lazy loading from SQLite."""
         mock_llm.return_value = make_text_response("I remember everything")
 
         resp = await client.post(
@@ -446,18 +449,17 @@ class TestRestoreThreads:
         thread_id = resp.json()["thread_id"]
         await _wait_for_thread(client, thread_id)
 
-        # Simulate restart
+        # Evict from memory
         manager = _get_manager(client)
         for t in manager._threads.values():
             if t._task:
                 t._task.cancel()
         manager._threads.clear()
 
-        # Restore
-        await manager.restore_threads()
-
-        # Verify content is intact
-        history = manager.get_history(thread_id)
+        # Lazy-load via the API history endpoint
+        resp = await client.get(f"/threads/{thread_id}/history")
+        assert resp.status_code == 200
+        history = resp.json()
         contents = [m["content"] for m in history]
         assert any("very specific test message 12345" in c for c in contents)
         assert any("I remember everything" in c for c in contents)

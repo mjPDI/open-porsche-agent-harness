@@ -143,12 +143,13 @@ async def approve_thread(thread_id: str, request: Request):
     agent's next step.
     """
     manager = request.app.state.thread_manager
-    if thread_id not in manager._threads:
-        raise HTTPException(status_code=404, detail=f"Thread '{thread_id}' not found")
     event = ApprovalEvent(approved=True)
-    await manager.push_event(
-        event, thread_id=thread_id, channel_type=ChannelType.HTTP_API
-    )
+    try:
+        await manager.push_event(
+            event, thread_id=thread_id, channel_type=ChannelType.HTTP_API
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Thread '{thread_id}' not found")
     return ThreadResponse(thread_id=thread_id)
 
 
@@ -160,26 +161,28 @@ async def reject_thread(thread_id: str, request: Request):
     proposed action.
     """
     manager = request.app.state.thread_manager
-    if thread_id not in manager._threads:
-        raise HTTPException(status_code=404, detail=f"Thread '{thread_id}' not found")
     event = ApprovalEvent(approved=False)
-    await manager.push_event(
-        event, thread_id=thread_id, channel_type=ChannelType.HTTP_API
-    )
+    try:
+        await manager.push_event(
+            event, thread_id=thread_id, channel_type=ChannelType.HTTP_API
+        )
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Thread '{thread_id}' not found")
     return ThreadResponse(thread_id=thread_id)
 
 
 @router.get("/{thread_id}/history")
 async def get_history(thread_id: str, request: Request):
-    """Return the in-memory conversation history for a thread.
+    """Return the conversation history for a thread.
 
-    Unlike the SQLite store, this includes tool_call metadata and reflects
-    the live state of the drain queue.
+    Returns in-memory history (with tool_call metadata) when the thread is
+    loaded, otherwise falls back to the SQLite store.
     """
     manager = request.app.state.thread_manager
-    if thread_id not in manager._threads:
+    history = await manager.get_history(thread_id)
+    if not history and thread_id not in manager._threads:
         raise HTTPException(status_code=404, detail=f"Thread '{thread_id}' not found")
-    return manager.get_history(thread_id)
+    return history
 
 
 @router.get("")
@@ -191,11 +194,8 @@ async def list_threads(request: Request):
 
 @router.delete("/{thread_id}", status_code=204)
 async def delete_thread(thread_id: str, request: Request):
-    """Remove a thread from the in-memory registry and cancel its drain task.
-
-    The thread's history is **not** deleted from SQLite — persisted threads
-    remain available for auditing.
-    """
+    """Remove a thread from the in-memory registry, cancel its drain task,
+    and delete it from the persistent store."""
     manager = request.app.state.thread_manager
     if thread_id not in manager._threads:
         raise HTTPException(status_code=404, detail=f"Thread '{thread_id}' not found")
@@ -203,6 +203,8 @@ async def delete_thread(thread_id: str, request: Request):
     if thread._task:
         thread._task.cancel()
     del manager._threads[thread_id]
+    if manager.store:
+        await manager.store.delete_thread(thread_id)
 
 
 # --- Hooks router ---

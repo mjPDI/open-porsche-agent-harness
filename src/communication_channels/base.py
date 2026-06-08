@@ -7,7 +7,7 @@ from typing import Any
 
 import structlog
 
-from src.events import EventType
+from src.events import ChannelType, EventType
 
 logger = structlog.get_logger()
 
@@ -18,6 +18,10 @@ class ChannelAdapter(ABC):
     Lifecycle: constructed → start(thread_manager) → send()/receive → stop().
     respond_to controls which EventTypes trigger outbound messages via send().
     """
+
+    #: The channel type this adapter owns. Only threads with a matching
+    #: ``channel_type`` will have their responses dispatched to this adapter.
+    channel_type: ChannelType
 
     respond_to: set[EventType]
 

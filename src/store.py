@@ -189,6 +189,13 @@ class MessageStore:
             for row in rows
         ]
 
+    async def delete_thread(self, thread_id: str) -> None:
+        """Delete a thread and all its messages from the store."""
+        assert self._db is not None
+        await self._db.execute("DELETE FROM messages WHERE thread_id = ?", (thread_id,))
+        await self._db.execute("DELETE FROM threads WHERE id = ?", (thread_id,))
+        await self._db.commit()
+
     async def update_thread_metadata(self, thread_id: str, metadata: dict) -> None:
         """Replace the metadata JSON for a thread.
 

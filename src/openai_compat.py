@@ -111,12 +111,19 @@ async def chat_completions(body: ChatCompletionRequest, request: Request):
     # Create or reuse thread
     thread_id_from_header = request.headers.get("x-thread-id")
     thread_id = body.thread_id or thread_id_from_header
-    if thread_id and thread_id in manager._threads:
-        await manager.push_event(
-            event,
-            thread_id=thread_id,
-            channel_type=ChannelType.OPENAI_COMPAT,
-        )
+    if thread_id:
+        try:
+            await manager.push_event(
+                event,
+                thread_id=thread_id,
+                channel_type=ChannelType.OPENAI_COMPAT,
+            )
+        except KeyError:
+            # Thread not found in memory or store — create new
+            thread_id = await manager.push_event(
+                event,
+                channel_type=ChannelType.OPENAI_COMPAT,
+            )
     else:
         thread_id = await manager.push_event(
             event,
@@ -127,7 +134,7 @@ async def chat_completions(body: ChatCompletionRequest, request: Request):
     await manager.wait_for_thread(thread_id)
 
     # Get the last assistant message from history
-    history = manager.get_history(thread_id)
+    history = await manager.get_history(thread_id)
     assistant_msgs = [m for m in history if m.get("role") == "assistant"]
     content = (
         assistant_msgs[-1]["content"] if assistant_msgs else "No response generated."

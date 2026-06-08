@@ -1,14 +1,14 @@
-"""
-Restart survival integration tests — proves threads survive a full server restart.
+"""Restart survival integration tests — proves threads survive a full server restart.
 
-Unlike the simulated restart tests in test_persistence.py (which clear in-memory
-state and call restore_threads() on the same process), these tests use a
-FILE-BACKED SQLite database and boot TWO separate app lifecycles against it:
+These tests use a FILE-BACKED SQLite database and boot TWO separate app
+lifecycles against it:
 
   1. Boot app → create threads → shut down (lifespan teardown)
-  2. Boot a FRESH app against the same DB file → verify threads restored
+  2. Boot a FRESH app against the same DB file → access threads via API
 
-This is the real proof that persistence works end-to-end.
+Threads are NOT pre-loaded at startup.  Instead, the ThreadManager lazily
+loads them from SQLite when accessed through push_event() or get_history().
+The API endpoints trigger this lazy loading transparently.
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ class TestFullRestart:
     async def test_thread_survives_full_restart(
         self, db_path, llm_mock, monkeypatch, tmp_path
     ):
-        """Create a thread in lifecycle 1, shut down, boot lifecycle 2, verify it's back."""
+        """Create a thread in lifecycle 1, shut down, boot lifecycle 2, access via API."""
         from src.main import app
 
         monkeypatch.setenv("SKIP_COPILOT_API", "1")
@@ -85,12 +85,9 @@ class TestFullRestart:
             transport=transport, base_url="http://test"
         ) as client:
             async with app.router.lifespan_context(app):
-                # Thread should be restored
-                resp = await client.get("/threads")
-                assert thread_id in resp.json()["threads"]
-
-                # History should be intact
+                # Access thread via API — triggers lazy load from SQLite
                 resp = await client.get(f"/threads/{thread_id}/history")
+                assert resp.status_code == 200
                 history = resp.json()
                 assert len(history) >= 2
                 contents = [m["content"] for m in history]
@@ -99,7 +96,7 @@ class TestFullRestart:
     async def test_restored_thread_accepts_new_messages(
         self, db_path, llm_mock, monkeypatch, tmp_path
     ):
-        """After restart, a restored thread can process new events."""
+        """After restart, a thread from lifecycle 1 can process new events via lazy loading."""
         llm_mock.side_effect = [
             make_text_response("Before restart"),
             make_text_response("After restart"),
@@ -157,7 +154,7 @@ class TestFullRestart:
     async def test_multiple_threads_survive_restart(
         self, db_path, llm_mock, monkeypatch, tmp_path
     ):
-        """Multiple threads all survive the restart."""
+        """Multiple threads all survive the restart and are accessible via lazy loading."""
         llm_mock.side_effect = [
             make_text_response("Reply A"),
             make_text_response("Reply B"),
@@ -185,17 +182,14 @@ class TestFullRestart:
                 for tid in thread_ids:
                     await _wait_for_assistant(client, tid)
 
-        # --- Lifecycle 2: all three should be back ---
+        # --- Lifecycle 2: all three should be accessible via lazy loading ---
         async with httpx.AsyncClient(
             transport=transport, base_url="http://test"
         ) as client:
             async with app.router.lifespan_context(app):
-                resp = await client.get("/threads")
-                active_threads = resp.json()["threads"]
                 for tid in thread_ids:
-                    assert tid in active_threads
-
                     resp = await client.get(f"/threads/{tid}/history")
+                    assert resp.status_code == 200
                     history = resp.json()
                     assert len(history) >= 2
 
