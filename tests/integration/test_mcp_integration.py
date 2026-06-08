@@ -64,6 +64,42 @@ class TestMCPServerEndpoints:
         # Clean up
         client._transport.app.state.mcp_registry = None
 
+    async def test_put_servers_happy_path(self, client, mock_llm):
+        """PUT /threads/{id}/servers sets servers and GET confirms them."""
+        # Create thread
+        resp = await client.post("/threads", json={"content": "Setup"})
+        thread_id = resp.json()["thread_id"]
+        await asyncio.sleep(0.1)
+
+        # Set up a mock registry with known servers
+        mock_registry = MagicMock()
+        mock_registry.get_available_servers.return_value = [
+            {"name": "jira", "description": "Jira", "tools": [], "connected": True},
+            {
+                "name": "confluence",
+                "description": "Confluence",
+                "tools": [],
+                "connected": True,
+            },
+        ]
+        client._transport.app.state.mcp_registry = mock_registry
+
+        # PUT servers
+        resp = await client.put(
+            f"/threads/{thread_id}/servers",
+            json={"servers": ["jira", "confluence"]},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["servers"] == ["jira", "confluence"]
+
+        # GET confirms
+        resp = await client.get(f"/threads/{thread_id}/servers")
+        assert resp.status_code == 200
+        assert resp.json()["servers"] == ["jira", "confluence"]
+
+        # Clean up
+        client._transport.app.state.mcp_registry = None
+
     async def test_get_thread_servers_not_found(self, client):
         """GET /threads/{fake-id}/servers returns 404 for unknown thread."""
         resp = await client.get("/threads/fake-id/servers")
@@ -161,6 +197,131 @@ class TestMCPToolRouting:
 
         # Clean up
         manager.mcp_registry = None
+
+    async def test_mcp_tool_call_error_appears_in_history(self, client, mock_llm):
+        """When an MCP tool call fails, the error message appears in history."""
+        mock_registry = MagicMock()
+        mock_registry.get_tools_for_thread.return_value = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "jira__create_issue",
+                    "description": "Create a Jira issue",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"title": {"type": "string"}},
+                    },
+                },
+            }
+        ]
+        mock_registry.call_tool = AsyncMock(side_effect=Exception("Connection refused"))
+
+        manager = client._transport.app.state.thread_manager
+        manager.mcp_registry = mock_registry
+
+        resp = await client.post("/threads", json={"content": "setup"})
+        thread_id = resp.json()["thread_id"]
+        await asyncio.sleep(0.1)
+
+        thread = manager._threads[thread_id]
+        thread.mcp_servers = ["jira"]
+
+        mock_llm.side_effect = [
+            make_tool_response(
+                [
+                    FakeToolCall(
+                        id="tc1",
+                        function=FakeFunction(
+                            name="jira__create_issue",
+                            arguments='{"title": "Bug report"}',
+                        ),
+                    )
+                ],
+                content="Creating issue",
+            ),
+            make_text_response("I encountered an error creating the issue."),
+        ]
+
+        await client.post(
+            f"/threads/{thread_id}/message", json={"content": "create a bug"}
+        )
+        await asyncio.sleep(0.2)
+
+        resp = await client.get(f"/threads/{thread_id}/history")
+        history = resp.json()
+        tool_msgs = [m for m in history if m.get("role") == "tool"]
+        assert any("Connection refused" in m["content"] for m in tool_msgs)
+
+        manager.mcp_registry = None
+
+    async def test_put_servers_then_mcp_tools_available(self, client, mock_llm):
+        """Setting servers via API makes MCP tools available for the next message."""
+        mock_registry = MagicMock()
+        mock_registry.get_available_servers.return_value = [
+            {
+                "name": "jira",
+                "description": "Jira",
+                "tools": ["search_issues"],
+                "connected": True,
+            },
+        ]
+        mock_registry.get_tools_for_thread.return_value = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "jira__search_issues",
+                    "description": "Search",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+        ]
+        mock_registry.call_tool = AsyncMock(return_value="Issue-123: Fix login")
+
+        manager = client._transport.app.state.thread_manager
+        manager.mcp_registry = mock_registry
+        client._transport.app.state.mcp_registry = mock_registry
+
+        # Create thread
+        resp = await client.post("/threads", json={"content": "init"})
+        thread_id = resp.json()["thread_id"]
+        await asyncio.sleep(0.1)
+
+        # Attach servers via API
+        resp = await client.put(
+            f"/threads/{thread_id}/servers",
+            json={"servers": ["jira"]},
+        )
+        assert resp.status_code == 200
+
+        # LLM calls the MCP tool
+        mock_llm.side_effect = [
+            make_tool_response(
+                [
+                    FakeToolCall(
+                        id="tc1",
+                        function=FakeFunction(
+                            name="jira__search_issues", arguments="{}"
+                        ),
+                    )
+                ],
+            ),
+            make_text_response("Found Issue-123"),
+        ]
+
+        await client.post(
+            f"/threads/{thread_id}/message", json={"content": "search issues"}
+        )
+        await asyncio.sleep(0.2)
+
+        mock_registry.call_tool.assert_called_once()
+
+        resp = await client.get(f"/threads/{thread_id}/history")
+        history = resp.json()
+        tool_msgs = [m for m in history if m.get("role") == "tool"]
+        assert any("Issue-123" in m["content"] for m in tool_msgs)
+
+        manager.mcp_registry = None
+        client._transport.app.state.mcp_registry = None
 
 
 class TestThreadServerPersistence:

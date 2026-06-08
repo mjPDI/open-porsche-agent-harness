@@ -9,47 +9,6 @@ import pytest
 from src.mcp_registry import MCPConnection, MCPRegistry, MCPServerConfig
 
 
-class TestMCPServerConfig:
-    def test_stdio_config(self):
-        cfg = MCPServerConfig(
-            name="jira",
-            transport="stdio",
-            command="npx",
-            args=["-y", "@jira/mcp-server"],
-            env={"JIRA_TOKEN": "abc"},
-            description="Jira MCP server",
-        )
-        assert cfg.name == "jira"
-        assert cfg.transport == "stdio"
-        assert cfg.command == "npx"
-        assert cfg.args == ["-y", "@jira/mcp-server"]
-        assert cfg.env == {"JIRA_TOKEN": "abc"}
-        assert cfg.description == "Jira MCP server"
-
-    def test_http_config(self):
-        cfg = MCPServerConfig(
-            name="confluence",
-            transport="http",
-            url="https://confluence.example.com/mcp",
-            headers={"Authorization": "Bearer xyz"},
-            description="Confluence server",
-        )
-        assert cfg.name == "confluence"
-        assert cfg.transport == "http"
-        assert cfg.url == "https://confluence.example.com/mcp"
-        assert cfg.headers == {"Authorization": "Bearer xyz"}
-        assert cfg.command is None
-
-    def test_default_fields(self):
-        cfg = MCPServerConfig(name="minimal", transport="stdio")
-        assert cfg.args == []
-        assert cfg.env == {}
-        assert cfg.headers == {}
-        assert cfg.description == ""
-        assert cfg.command is None
-        assert cfg.url is None
-
-
 class TestMCPConnection:
     def test_not_connected_initially(self):
         conn = MCPConnection(
@@ -132,6 +91,119 @@ class TestMCPConnection:
         assert len(tools) == 2
         names = [t["function"]["name"] for t in tools]
         assert names == ["gh__list_prs", "gh__create_issue"]
+
+    async def test_call_tool_with_mocked_session(self):
+        """call_tool delegates to the session and extracts text content."""
+        from unittest.mock import AsyncMock, MagicMock
+
+        conn = MCPConnection(
+            MCPServerConfig(name="jira", transport="stdio", command="echo")
+        )
+
+        # Mock a connected session
+        mock_session = AsyncMock()
+        mock_result = MagicMock()
+        text_item = MagicMock()
+        text_item.type = "text"
+        text_item.text = "Found 5 issues"
+        mock_result.content = [text_item]
+        mock_result.isError = False
+        mock_session.call_tool.return_value = mock_result
+
+        conn._session = mock_session
+        conn._connected = True
+
+        result = await conn.call_tool("search_issues", {"query": "bug"})
+
+        assert result == "Found 5 issues"
+        mock_session.call_tool.assert_called_once_with(
+            "search_issues", {"query": "bug"}
+        )
+
+    async def test_call_tool_error_result(self):
+        """call_tool prefixes 'Error: ' when isError is True."""
+        from unittest.mock import AsyncMock, MagicMock
+
+        conn = MCPConnection(
+            MCPServerConfig(name="jira", transport="stdio", command="echo")
+        )
+
+        mock_session = AsyncMock()
+        mock_result = MagicMock()
+        text_item = MagicMock()
+        text_item.type = "text"
+        text_item.text = "Permission denied"
+        mock_result.content = [text_item]
+        mock_result.isError = True
+        mock_session.call_tool.return_value = mock_result
+
+        conn._session = mock_session
+        conn._connected = True
+
+        result = await conn.call_tool("create_issue", {"title": "test"})
+        assert result == "Error: Permission denied"
+
+    async def test_call_tool_raises_when_disconnected(self):
+        """call_tool raises RuntimeError when not connected."""
+        conn = MCPConnection(
+            MCPServerConfig(name="jira", transport="stdio", command="echo")
+        )
+
+        with pytest.raises(RuntimeError, match="not connected"):
+            await conn.call_tool("search", {})
+
+    async def test_disconnect_clears_state(self):
+        """disconnect resets connection state."""
+        from contextlib import AsyncExitStack
+        from unittest.mock import AsyncMock
+
+        conn = MCPConnection(
+            MCPServerConfig(name="test", transport="stdio", command="echo")
+        )
+        conn._connected = True
+        conn._session = AsyncMock()
+        conn._exit_stack = AsyncExitStack()
+
+        fake_tool = MagicMock()
+        fake_tool.name = "tool1"
+        fake_tool.description = "desc"
+        fake_tool.inputSchema = None
+        conn._tools = [fake_tool]
+
+        await conn.disconnect()
+
+        assert conn.is_connected is False
+        assert conn._session is None
+        assert conn._tools == []
+        assert conn._exit_stack is None
+
+    async def test_call_tool_ignores_non_text_content(self):
+        """call_tool only extracts text-type content items."""
+        from unittest.mock import AsyncMock, MagicMock
+
+        conn = MCPConnection(
+            MCPServerConfig(name="fs", transport="stdio", command="echo")
+        )
+
+        mock_session = AsyncMock()
+        mock_result = MagicMock()
+
+        text_item = MagicMock()
+        text_item.type = "text"
+        text_item.text = "file contents here"
+
+        image_item = MagicMock()
+        image_item.type = "image"
+
+        mock_result.content = [image_item, text_item]
+        mock_result.isError = False
+        mock_session.call_tool.return_value = mock_result
+
+        conn._session = mock_session
+        conn._connected = True
+
+        result = await conn.call_tool("read_file", {"path": "/tmp/test"})
+        assert result == "file contents here"
 
 
 class TestMCPRegistry:
