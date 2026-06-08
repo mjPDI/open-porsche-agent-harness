@@ -1,105 +1,116 @@
-# Session Handoff — SQLite Persistence, Copilot Proxy Fixes & OpenAI-Compatible API
+# Session Handoff — Lazy Loading, Channel Dispatch & MCP Prep
 
 **Date:** 2026-06-08
-**Branch:** `feature/sqlite-persistence`
+**Branch:** `feature/mcp-registry` (branched from `develop`)
 **Tests:** 207 passing, 0 failures
-**Previous session branch:** `feature/phase-1b-channel-adapters-approval` (merged to develop)
+**Previous session branch:** `feature/sqlite-persistence` (merged to develop)
 
 ---
 
 ## What was done this session
 
-### 1. Copilot-api proxy wiring fixes
+### 1. Channel-aware adapter dispatch
 
-- **Fixed double `/v1/v1/messages` URL** — litellm was routing through the Anthropic provider when the model name was `claude-opus-4-20250514`. Added `openai/` prefix when `api_base` is set so litellm uses the OpenAI-compatible path.
-- **Fixed model name mismatch** — renamed default from `claude-opus-4-20250514` to copilot-api's actual model IDs.
-- **Added model auto-selection at startup** — fetches `/v1/models` from copilot-api, picks best from preference list (opus 4.6 > sonnet 4.6), saves reference doc to `.agents/docs/COPILOT_MODELS.md`.
-- **Proven working:** full round-trip HTTP → ThreadManager → copilot-api → Claude Opus 4.6 → response.
+- Added `channel_type` to `ChannelAdapter` base class — adapters now declare which channel they own.
+- `SlackAdapter` sets `channel_type = ChannelType.SLACK`.
+- New `_adapter_for(thread, adapter)` helper in `src/thread.py` — returns adapter only when `thread.channel_type` matches.
+- All `adapter.send()` calls in `_drain_queue` go through this filter.
+- **Fixed:** open-webui (OPENAI_COMPAT) threads no longer trigger Slack adapter send attempts.
 
-### 2. Slack adapter wired into lifespan
+### 2. Lazy thread loading (replaced bulk restore)
 
-- Wired `SlackAdapter` into `main.py`: starts when `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN` env vars are present.
-- Added `cron_result` and `system_alert` to `channel.respond_to` config so adapter sends responses for those event types.
-- Dampened noisy Slack SDK loggers (set to WARNING) in `logger.py`.
-- **Proven working:** Slack message → Socket Mode → agent → Slack thread reply. Also: HTTP cron event → existing Slack thread → agent response posted.
+- **Removed** `restore_threads()` from `ThreadManager` and from `main.py` lifespan.
+- **Added** `_load_thread(thread_id)` — loads a single thread from SQLite on demand, hydrates history, starts drain task.
+- `push_event()` tries `_load_thread()` before raising `KeyError`.
+- `get_history()` is now **async** — checks in-memory first, falls back to `store.get_history()` for cold threads.
+- **Result:** startup is instant regardless of how many threads exist in SQLite. Threads load only when accessed.
 
-### 3. OpenAI-compatible completions endpoint
+### 3. Delete purges SQLite
 
-- New `/v1/chat/completions` endpoint bridges async thread queue to synchronous request/response for standard chat UIs.
-- New `/v1/models` endpoint for UI model discovery.
-- Multi-turn support via `X-Thread-ID` response/request header.
-- Registered in `main.py` alongside existing routers.
+- Added `MessageStore.delete_thread()` — deletes messages and thread row.
+- `DELETE /threads/{id}` endpoint now calls `store.delete_thread()` in addition to clearing memory.
+- **Fixed:** deleted threads no longer resurrect via lazy loading.
 
-### 4. SQLite persistence — full implementation
+### 4. OpenAI-compat lazy load fix
 
-- **`src/store.py`** — New `MessageStore` class with aiosqlite, WAL mode, two tables (`threads`, `messages`).
-- **`src/events.py`** — `ChannelType` enum (`SLACK`, `OPENAI_COMPAT`, `HTTP_API`) added for channel-locking.
-- **`src/config.py`** — `StorageConfig` added with `SQLITE_DB_PATH` env var override.
-- **`src/thread.py`** — `Thread` dataclass gains `channel_type`, `channel_ref`, `_store` fields. `Thread.add_message()` writes to both memory and SQLite.
-- **`src/thread.py`** — `ThreadManager` accepts store, persists thread creation, passes store to threads.
-- **`src/agent_runloop.py`** — All 5 `history.append` sites updated to persist to SQLite.
-- All `push_event` call sites pass `channel_type`.
-- Slack adapter passes `ChannelType.SLACK` + `channel_ref`, rebuilds mappings from store on restart.
-- `openai_compat` passes `ChannelType.OPENAI_COMPAT`.
-- `routes.py` passes `ChannelType.HTTP_API`.
+- `chat_completions` endpoint now uses `try/except KeyError` instead of `thread_id in manager._threads`.
+- `X-Thread-ID` continuity works across server restarts (thread loads from SQLite on first access).
 
-### 5. Thread restoration on startup
+### 5. Route hardening
 
-- `ThreadManager.restore_threads()` loads all threads from SQLite, rebuilds `Thread` objects with history, starts fresh drain tasks.
-- Called in `main.py` lifespan after `ThreadManager` init, before Slack adapter starts.
-- Conversations survive server restarts.
+- `approve` and `reject` endpoints use `try/except KeyError` from `push_event` instead of pre-checking `_threads` dict.
+- `get_history` endpoint falls back to store, only 404s when thread doesn't exist anywhere.
 
-### 6. API contract
+### 6. Stale data cleanup
 
-- FastAPI app metadata updated (title, version 0.2.0, description).
-- OpenAPI 3.1.0 spec exported to `docs/openapi.json`.
-- Export script: `scripts/export_openapi.py`.
+- Purged 120 stale threads and 357 messages from `data/harness.db`.
 
-### 7. Code documentation
+### 7. Test updates (207 tests)
 
-- Insightful docstrings added to every function and data structure across all 12 `src/` files.
-
-### 8. Test expansion (144 → 207 tests)
-
-| File | Tests | What |
-|------|-------|------|
-| `tests/test_store.py` | 26 | Store CRUD, channel types, metadata, WAL, `:memory:` |
-| `tests/integration/test_api_contract.py` | 16 | Every endpoint, response shapes, error cases |
-| `tests/integration/test_persistence.py` | 16 | SQLite writes, channel tagging, ordering, multi-turn completions, `restore_threads()` method |
-| `tests/integration/test_restart.py` | 5 | True restart: file-backed SQLite, two app lifecycles, thread survival, post-restart messaging |
+- `TestRestoreThreads` → `TestLazyLoading` — tests lazy load via `push_event` and API access.
+- `TestFullRestart` — updated for lazy loading (no restored-count assertions).
+- `test_thread_survives_in_store_after_delete` → `test_thread_deleted_from_store_after_delete`.
+- `FakeAdapter` sets `channel_type = ChannelType.HTTP_API`.
 
 ---
 
 ## Key decisions from this session
 
-1. **copilot-api model names ≠ litellm model names** — copilot-api uses `claude-opus-4.6`, not `claude-opus-4-20250514`. The `openai/` prefix is added at call time in `agent_runloop.py` so litellm routes through the OpenAI-compatible path.
+1. **Lazy > eager for thread loading** — bulk restore loaded every thread ever created into memory on startup (120+ coroutines). Lazy loading means only active threads consume resources.
 
-2. **Model auto-selection, not hardcoding** — the harness fetches available models from copilot-api at startup and picks the best from a preference list. Falls back to config default.
+2. **Channel type on the adapter, not just the thread** — `_adapter_for()` compares `thread.channel_type == adapter.channel_type`. This is a simple gate now; multi-adapter dispatch can be added later if needed.
 
-3. **Threads are channel-locked** — every thread has a `channel_type` stamped at creation. A Slack thread and a completions thread are separate conversations even if they discuss the same topic.
+3. **Delete = hard delete from SQLite** — with lazy loading, soft delete would require filtering everywhere. Hard delete is simpler and correct. Audit logging can be added separately if needed.
 
-4. **SQLite is write-behind, memory is source of truth at runtime** — `Thread.add_message()` appends to in-memory history AND writes to SQLite. Tool-call messages keep the full dict (with `tool_calls`, `tool_call_id`) in memory but only store text content in SQLite. Restored threads get simplified history — enough for conversational context.
+4. **`get_history()` is async** — breaking change from prior session, but necessary since it may hit SQLite. All callers updated.
 
-5. **Two layers of restart testing** — `TestRestoreThreads` tests the method in isolation (same process, `:memory:` DB). `TestFullRestart` tests the real lifecycle (file-backed DB, two lifespan cycles). Both are needed.
+---
 
-6. **`SQLITE_DB_PATH=:memory:` for tests** — set in the client fixture so no test writes to disk.
+## Cumulative architecture
+
+### Source files (15 modules)
+
+| File | Purpose |
+|------|---------|
+| `src/main.py` | Lifespan: copilot-api subprocess, store, ThreadManager, Slack adapter |
+| `src/thread.py` | Thread, `_drain_queue`, `_adapter_for`, `_load_thread`, ThreadManager |
+| `src/store.py` | MessageStore (aiosqlite, WAL, threads + messages tables) |
+| `src/agent_runloop.py` | `run_event` invocation loop, approval logic |
+| `src/openai_compat.py` | `/v1/chat/completions` and `/v1/models` endpoints |
+| `src/routes.py` | HTTP API: threads, messages, cron, approve/reject, webhooks |
+| `src/events.py` | Event, EventType, ChannelType enums |
+| `src/config.py` | YAML config + env var overrides |
+| `src/tools.py` | Static tool registry, system tool execution |
+| `src/prompts.py` | System prompt loading per event type |
+| `src/logger.py` | Structlog setup, file rotation |
+| `src/communication_channels/base.py` | Abstract ChannelAdapter (channel_type, respond_to) |
+| `src/communication_channels/slack_adapter.py` | Slack Socket Mode adapter |
+
+### Test files (22 files, 207 tests)
+
+| Category | Files | Tests |
+|----------|-------|-------|
+| Unit tests | 8 files | ~80 |
+| Integration tests | 10 files | ~127 |
 
 ---
 
 ## What's NOT built yet
 
-### Immediate
-- **Event subscription model** — threads subscribe to named event sources (e.g. "nightly-build"). When a webhook arrives, it routes to all subscribed threads.
-- **Slack markdown formatting** — agent responses should be formatted for Slack rendering.
-- **Web chat UI** — currently using open-webui for testing. A custom React app is planned.
+### Next up: MCP Registry & Connection Manager
+- Dynamic tool discovery via MCP protocol
+- Currently only static tools exist in `src/tools.py`
+- Need: registry, connection lifecycle, tool schema fetching
 
-### Bigger gaps (Phase 1 plan)
-- MCP Registry & Connection Manager (only static tools exist)
+### After MCP
+- Event subscription model (threads subscribe to named event sources)
+- Slack markdown formatting
+- Web chat UI (React)
 - Workflow model & state machine
 - Context window management (3-layer)
 - Task registry with composable stages
-- Jira MCP server for the inaugural use case
-- System prompt engineering for summarization + ticket drafting
+- Jira MCP server (inaugural use case)
+- System prompt engineering
 - Docker Compose
 - Admin TUI
 
@@ -111,13 +122,13 @@
 # Install
 uv sync
 
-# Run tests (207 tests, logs auto-cleaned)
+# Run tests (207 tests)
 SKIP_COPILOT_API=1 uv run pytest -v
 
-# Run server with copilot-api proxy
+# Run server with copilot-api
 source .env && uv run uvicorn src.main:app --host 127.0.0.1 --port 8000
 
-# Run server without copilot-api (no LLM calls)
+# Run server without copilot-api
 SKIP_COPILOT_API=1 uv run uvicorn src.main:app --reload
 
 # Test with open-webui
@@ -128,32 +139,7 @@ docker run -d -p 3000:8080 \
 
 # Export OpenAPI spec
 uv run python scripts/export_openapi.py
-
-# Test manually
-curl -s -X POST http://localhost:8000/threads \
-  -H "Content-Type: application/json" \
-  -d '{"content": "Hello!"}'
-
-# Send a cron event to an existing thread
-curl -s -X POST http://localhost:8000/threads/{thread_id}/cron \
-  -H "Content-Type: application/json" \
-  -d '{"job_name": "nightly-build", "status": "success", "output": "312 tests passed"}'
-
-# Chat via OpenAI-compatible endpoint
-curl -s -X POST http://localhost:8000/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{"messages": [{"role": "user", "content": "Hello!"}]}'
 ```
-
-### Key files to read first
-- `src/main.py` — lifespan (copilot-api, store, ThreadManager, Slack adapter startup order)
-- `src/thread.py` — Thread, `_drain_queue`, `_handle_approval`, ThreadManager, `restore_threads`
-- `src/store.py` — MessageStore, SQLite schema
-- `src/agent_runloop.py` — `run_event` invocation loop, approval logic
-- `src/openai_compat.py` — `/v1/chat/completions` bridge
-- `src/communication_channels/slack_adapter.py` — full Slack adapter
-- `docs/openapi.json` — API contract
-- `tests/integration/test_restart.py` — true restart survival tests
 
 ### Conventions
 - `from __future__ import annotations` at top of every module
