@@ -36,9 +36,9 @@ mcp:
       args: ["mcp-atlassian"]
       env:
         JIRA_URL: "https://porsche-vehicle.atlassian.net"
-        JIRA_USERNAME: "matthew.kramer@porsche.digital"
-        JIRA_API_TOKEN: "ATATT3xFfGF0gYtw27cZ4Wk9s4i00GUVH2BMLckXSzYN0SeFAHwA3AzE8xAzER9yFXFTdV0awiiJAnVXSumh7_CiUMLDlT-mBt_GPW9HvALtD74zlSQliWQEg_DGyp2IktG4tQmFCtU2irBgJT21QpgxrLAnIHD_A8DHeIpkXUsAGfguWSDeujA=A67B33F0"
+        JIRA_USERNAME: "${ATLASSIAN_USERNAME}"
+        JIRA_API_TOKEN: "${ATLASSIAN_API_TOKEN}"
         CONFLUENCE_URL: "https://porsche-vehicle.atlassian.net/wiki"
-        CONFLUENCE_USERNAME: "matthew.kramer@porsche.digital"
-        CONFLUENCE_API_TOKEN: "ATATT3xFfGF0gYtw27cZ4Wk9s4i00GUVH2BMLckXSzYN0SeFAHwA3AzE8xAzER9yFXFTdV0awiiJAnVXSumh7_CiUMLDlT-mBt_GPW9HvALtD74zlSQliWQEg_DGyp2IktG4tQmFCtU2irBgJT21QpgxrLAnIHD_A8DHeIpkXUsAGfguWSDeujA=A67B33F0"
+        CONFLUENCE_USERNAME: "${ATLASSIAN_USERNAME}"
+        CONFLUENCE_API_TOKEN: "${ATLASSIAN_API_TOKEN}"
       description: "Jira and Confluence — Porsche Vehicle Atlassian"

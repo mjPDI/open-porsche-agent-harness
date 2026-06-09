@@ -212,15 +212,19 @@ def load_config(path: Path | None = None) -> ServiceConfig:
                 transport = "http"
             else:
                 transport = "stdio"
+        raw_env = entry.get("env") or {}
+        expanded_env = {k: _expand_env_vars(v) for k, v in raw_env.items()}
+        raw_headers = entry.get("headers") or {}
+        expanded_headers = {k: _expand_env_vars(v) for k, v in raw_headers.items()}
         mcp_servers.append(
             MCPServerEntry(
                 name=name,
                 transport=transport,
                 command=entry.get("command"),
                 args=entry.get("args") or [],
-                env=entry.get("env") or {},
+                env=expanded_env,
                 url=entry.get("url"),
-                headers=entry.get("headers") or {},
+                headers=expanded_headers,
                 description=entry.get("description") or "",
             )
         )
@@ -240,3 +244,18 @@ def load_config(path: Path | None = None) -> ServiceConfig:
 def _parse_bool(value: str) -> bool:
     """Parse a string to bool (for env var overrides)."""
     return value.lower() in ("true", "1", "yes")
+
+
+def _expand_env_vars(value: str) -> str:
+    """Expand ``${VAR}`` references in a string from ``os.environ``.
+
+    Unresolved references are left as-is (the MCP server will see the
+    literal ``${VAR}`` and can decide how to handle it).
+    """
+    import os
+    import re
+
+    def _replace(match: re.Match) -> str:
+        return os.environ.get(match.group(1), match.group(0))
+
+    return re.sub(r"\$\{([^}]+)}", _replace, value)
