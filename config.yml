@@ -31,18 +31,14 @@ storage:
 
 mcp:
   servers:
-    # Example stdio server (uncomment to use):
-    # jira:
-    #   command: "uvx"
-    #   args: ["mcp-server-jira", "--project", "OPS"]
-    #   env:
-    #     JIRA_URL: "https://example.atlassian.net"
-    #     JIRA_TOKEN: "${JIRA_TOKEN}"
-    #   description: "Jira issue tracking"
-    #
-    # Example HTTP server (uncomment to use):
-    # slack-search:
-    #   url: "https://mcp.example.com/slack"
-    #   headers:
-    #     Authorization: "Bearer ${SLACK_MCP_TOKEN}"
-    #   description: "Slack workspace search"
+    atlassian:
+      command: "uvx"
+      args: ["mcp-atlassian"]
+      env:
+        JIRA_URL: "https://porsche-vehicle.atlassian.net"
+        JIRA_USERNAME: "matthew.kramer@porsche.digital"
+        JIRA_API_TOKEN: "ATATT3xFfGF0gYtw27cZ4Wk9s4i00GUVH2BMLckXSzYN0SeFAHwA3AzE8xAzER9yFXFTdV0awiiJAnVXSumh7_CiUMLDlT-mBt_GPW9HvALtD74zlSQliWQEg_DGyp2IktG4tQmFCtU2irBgJT21QpgxrLAnIHD_A8DHeIpkXUsAGfguWSDeujA=A67B33F0"
+        CONFLUENCE_URL: "https://porsche-vehicle.atlassian.net/wiki"
+        CONFLUENCE_USERNAME: "matthew.kramer@porsche.digital"
+        CONFLUENCE_API_TOKEN: "ATATT3xFfGF0gYtw27cZ4Wk9s4i00GUVH2BMLckXSzYN0SeFAHwA3AzE8xAzER9yFXFTdV0awiiJAnVXSumh7_CiUMLDlT-mBt_GPW9HvALtD74zlSQliWQEg_DGyp2IktG4tQmFCtU2irBgJT21QpgxrLAnIHD_A8DHeIpkXUsAGfguWSDeujA=A67B33F0"
+      description: "Jira and Confluence — Porsche Vehicle Atlassian"
