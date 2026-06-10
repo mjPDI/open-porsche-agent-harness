@@ -1,0 +1,228 @@
+initial_stage: summarize
+fresh_trigger_keywords:
+  - process
+  - transcript
+  - run workflow
+  - start
+  - run the
+  - full workflow
+context:
+  - transcript
+  - jira
+  - confluence
+
+stages:
+  summarize:
+    skill: standup-summarizer
+    context:
+      - transcript
+    directive: |
+      Follow the skill instructions to produce a structured transcript summary.
+
+      AFTER your summary, present this gate:
+      ```
+      Does this transcript summary look correct?
+
+      1. ✅ Looks good — proceed to Confluence push
+      2. ✏️  I want to modify something
+      3. 🔁 Re-run transcription
+      4. ❌ Cancel
+      ```
+
+      STOP HERE. Do NOT push to Confluence. Wait for user approval.
+    gate:
+      - label: "✅ Looks good — proceed to Confluence push"
+        next: publish
+      - label: "✏️ I want to modify something"
+        next: revise_summary
+      - label: "🔁 Re-run transcription"
+        next: done
+      - label: "❌ Cancel"
+        next: done
+
+  revise_summary:
+    skill: standup-summarizer
+    context:
+      - transcript
+    directive: |
+      The user wants to revise the previous summary.
+      Their feedback: {user_message}
+
+      Apply their changes and re-present the full revised summary following the skill instructions.
+
+      AFTER the revised summary, present the gate:
+      ```
+      Does this transcript summary look correct?
+
+      1. ✅ Looks good — proceed to Confluence push
+      2. ✏️  I want to modify more
+      3. ❌ Cancel
+      ```
+
+      STOP HERE. Wait for user approval.
+    gate:
+      - label: "✅ Looks good — proceed to Confluence push"
+        next: publish
+      - label: "✏️ I want to modify more"
+        next: revise_summary
+      - label: "❌ Cancel"
+        next: done
+
+  publish:
+    skill: standup-summarizer
+    context:
+      - transcript
+    directive: |
+      The user approved the summary. Now publish it to Confluence.
+
+      Follow the skill instructions for publishing — output a `publish_confluence` action block
+      with space_key "VPPA", parent_id "448626692", and the approved summary as HTML.
+
+      After the action block, present this gate:
+      ```
+      Published! Ready to match transcript against Jira tickets?
+
+      1. ✅ Yes — proceed to ticket matching
+      2. ❌ Stop here
+      ```
+
+      Wait for user confirmation.
+    gate:
+      - label: "✅ Yes — proceed to ticket matching"
+        next: match_tickets
+      - label: "❌ Stop here"
+        next: done
+
+  match_tickets:
+    skill: confluence-transcript-publisher
+    context:
+      - transcript
+      - jira
+    directive: |
+      Follow the skill instructions to match transcript content against the open Jira tickets.
+
+      AFTER showing all proposals, present this gate:
+      ```
+      For each ticket above:
+      1. ✅ Apply updates
+      2. ✏️  Apply with modifications
+      3. ⏭️  Skip
+      ```
+
+      STOP HERE. Do NOT update any tickets. Wait for user approval.
+    gate:
+      - label: "✅ Apply updates"
+        next: work_briefs
+      - label: "✏️ Apply with modifications"
+        next: revise_tickets
+      - label: "⏭️ Skip"
+        next: adr_gate
+
+  revise_tickets:
+    skill: confluence-transcript-publisher
+    context:
+      - transcript
+      - jira
+    directive: |
+      The user wants to modify the proposed ticket updates.
+      Their feedback: {user_message}
+
+      Apply their changes and re-present the revised proposals following the skill instructions.
+
+      Present the gate:
+      ```
+      1. ✅ Apply these updates
+      2. ✏️  More modifications
+      3. ⏭️  Skip ticket updates
+      ```
+
+      Wait for the user.
+    gate:
+      - label: "✅ Apply these updates"
+        next: work_briefs
+      - label: "✏️ More modifications"
+        next: revise_tickets
+      - label: "⏭️ Skip ticket updates"
+        next: adr_gate
+
+  work_briefs:
+    skill: ticket-context-bundler
+    context:
+      - transcript
+      - jira
+      - confluence
+    directive: |
+      Follow the skill instructions to assemble a work brief for the approved ticket(s).
+
+      AFTER the brief, present this gate:
+      ```
+      Is this work brief correct and complete?
+
+      1. ✅ Brief looks good
+      2. ✏️  Something is missing or wrong
+      3. ⏭️  Skip this ticket
+      ```
+
+      STOP HERE. Wait for user confirmation.
+    gate:
+      - label: "✅ Brief looks good"
+        next: adr_gate
+      - label: "✏️ Something is missing or wrong"
+        next: revise_briefs
+      - label: "⏭️ Skip this ticket"
+        next: adr_gate
+
+  revise_briefs:
+    skill: ticket-context-bundler
+    context:
+      - transcript
+      - jira
+      - confluence
+    directive: |
+      The user wants to revise the work brief.
+      Their feedback: {user_message}
+
+      Apply their changes and re-present the revised work brief following the skill instructions.
+
+      Present the gate:
+      ```
+      1. ✅ Brief looks good
+      2. ✏️  Still needs changes
+      3. ⏭️  Skip
+      ```
+
+      Wait for the user.
+    gate:
+      - label: "✅ Brief looks good"
+        next: adr_gate
+      - label: "✏️ Still needs changes"
+        next: revise_briefs
+      - label: "⏭️ Skip"
+        next: adr_gate
+
+  adr_gate:
+    skill: adr-checker
+    context:
+      - jira
+      - confluence
+    directive: |
+      Follow the skill instructions to check if an ADR is needed for the approved ticket(s).
+
+      If an ADR is required, present this gate:
+      ```
+      ⚠️  ADR Required for [TICKET-ID]
+
+      1. ✅ Draft the ADR now
+      2. ⏭️  Skip ADR, proceed anyway
+      3. ❌ Cancel
+      ```
+
+      If no ADR is needed, say: "✅ Workflow complete! No ADR required."
+      STOP HERE. Wait for user response.
+    gate:
+      - label: "✅ Draft the ADR now"
+        next: done
+      - label: "⏭️ Skip ADR, proceed anyway"
+        next: done
+      - label: "❌ Cancel"
+        next: done

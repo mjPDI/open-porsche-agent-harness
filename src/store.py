@@ -218,6 +218,25 @@ class MessageStore:
         )
         await self._db.commit()
 
+    async def get_message_count(self, thread_id: str) -> int:
+        """Return the number of messages for a thread."""
+        assert self._db is not None
+        cursor = await self._db.execute(
+            "SELECT COUNT(*) AS cnt FROM messages WHERE thread_id = ?",
+            (thread_id,),
+        )
+        row = await cursor.fetchone()
+        return row["cnt"] if row else 0
+
+    async def get_all_message_counts(self) -> dict[str, int]:
+        """Return message counts for all threads in a single query."""
+        assert self._db is not None
+        cursor = await self._db.execute(
+            "SELECT thread_id, COUNT(*) AS cnt FROM messages GROUP BY thread_id",
+        )
+        rows = await cursor.fetchall()
+        return {row["thread_id"]: row["cnt"] for row in rows}
+
     async def update_thread_metadata(self, thread_id: str, metadata: dict) -> None:
         """Replace the metadata JSON for a thread.
 

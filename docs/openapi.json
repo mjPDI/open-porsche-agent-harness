@@ -12,14 +12,16 @@
           "threads"
         ],
         "summary": "List Threads",
-        "description": "List all active thread IDs.",
+        "description": "List all threads with full metadata.\n\nMerges in-memory threads with persisted threads from the SQLite\nstore, deduplicated by ID.",
         "operationId": "list_threads_threads_get",
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadListResponse"
+                }
               }
             }
           }
@@ -370,7 +372,7 @@
           "threads"
         ],
         "summary": "Get History",
-        "description": "Return the in-memory conversation history for a thread.\n\nUnlike the SQLite store, this includes tool_call metadata and reflects\nthe live state of the drain queue.",
+        "description": "Return the conversation history for a thread.\n\nReturns in-memory history (with tool_call metadata) when the thread is\nloaded, otherwise falls back to the SQLite store.",
         "operationId": "get_history_threads__thread_id__history_get",
         "parameters": [
           {
@@ -406,12 +408,53 @@
       }
     },
     "/threads/{thread_id}": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Get Thread",
+        "description": "Return full metadata for a single thread.\n\nChecks in-memory threads first, then falls back to the SQLite store.",
+        "operationId": "get_thread_threads__thread_id__get",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "delete": {
         "tags": [
           "threads"
         ],
         "summary": "Delete Thread",
-        "description": "Remove a thread from the in-memory registry and cancel its drain task.\n\nThe thread's history is **not** deleted from SQLite \u2014 persisted threads\nremain available for auditing.",
+        "description": "Remove a thread from the in-memory registry, cancel its drain task,\nand delete it from the persistent store.",
         "operationId": "delete_thread_threads__thread_id__delete",
         "parameters": [
           {
@@ -500,7 +543,7 @@
           "openai-compat"
         ],
         "summary": "Chat Completions",
-        "description": "OpenAI-compatible chat completions endpoint.\n\nSynchronous from the caller's perspective, but internally async: the\nlast user message is pushed as an event, the drain queue processes it,\nand we block until the agent produces a response.\n\nThe ``X-Thread-ID`` response header lets callers correlate follow-up\nrequests to the same conversation.",
+        "description": "OpenAI-compatible chat completions endpoint.\n\n**Stateless by default** \u2014 calls the LLM directly and returns the\nresponse.  No thread is created, no history is persisted.  This is\nthe right mode for chat UIs that manage their own conversation state.\n\n**Threaded (opt-in):**\n  - Send ``X-Thread-Create: true`` to create a new persistent thread.\n    The response includes ``X-Thread-ID`` for follow-up requests.\n  - Send ``X-Thread-ID: <id>`` to continue an existing thread.\n    The thread has its own history, MCP tools, and skill state.",
         "operationId": "chat_completions_v1_chat_completions_post",
         "requestBody": {
           "content": {
@@ -551,6 +594,252 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ModelListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mcp/servers": {
+      "get": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "List Available Servers",
+        "description": "List all configured MCP servers and their connection status.",
+        "operationId": "list_available_servers_mcp_servers_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mcp/servers/{name}/tools": {
+      "get": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "Get Server Tools",
+        "description": "List tools for a specific MCP server.\n\nReturns the raw (non-namespaced) tool info for the given server.",
+        "operationId": "get_server_tools_mcp_servers__name__tools_get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerToolsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/threads/{thread_id}/servers": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Get Thread Servers",
+        "description": "Get the MCP servers attached to a thread.",
+        "operationId": "get_thread_servers_threads__thread_id__servers_get",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadServersResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Set Thread Servers",
+        "description": "Set the MCP servers for a thread.\n\nValidates that all requested servers exist in the registry.",
+        "operationId": "set_thread_servers_threads__thread_id__servers_put",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThreadServersRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ThreadServersResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/skills": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "List Skills",
+        "description": "List all available skills.",
+        "operationId": "list_skills_skills_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/skills/{name}": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "summary": "Get Skill",
+        "description": "Return full skill detail including instructions and optional stages.",
+        "operationId": "get_skill_skills__name__get",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/status": {
+      "get": {
+        "tags": [
+          "status"
+        ],
+        "summary": "Get Status",
+        "description": "Return system status information.\n\nIncludes uptime, model, thread count, MCP server health, and\nchannel connectivity.",
+        "operationId": "get_status_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusResponse"
                 }
               }
             }
@@ -790,6 +1079,30 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "MCPServerStatus": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "connected": {
+            "type": "boolean",
+            "title": "Connected"
+          },
+          "tool_count": {
+            "type": "integer",
+            "title": "Tool Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "connected",
+          "tool_count"
+        ],
+        "title": "MCPServerStatus",
+        "description": "Connection status for a single MCP server."
+      },
       "MessageBody": {
         "properties": {
           "content": {
@@ -848,6 +1161,205 @@
         ],
         "title": "ModelListResponse"
       },
+      "ServerListResponse": {
+        "properties": {
+          "servers": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Servers"
+          }
+        },
+        "type": "object",
+        "required": [
+          "servers"
+        ],
+        "title": "ServerListResponse",
+        "description": "Response for GET /mcp/servers."
+      },
+      "ServerToolItem": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "parameters": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Parameters"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "parameters"
+        ],
+        "title": "ServerToolItem",
+        "description": "A single tool exposed by an MCP server."
+      },
+      "ServerToolsResponse": {
+        "properties": {
+          "server": {
+            "type": "string",
+            "title": "Server"
+          },
+          "connected": {
+            "type": "boolean",
+            "title": "Connected"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/ServerToolItem"
+            },
+            "type": "array",
+            "title": "Tools"
+          }
+        },
+        "type": "object",
+        "required": [
+          "server",
+          "connected",
+          "tools"
+        ],
+        "title": "ServerToolsResponse",
+        "description": "Response for GET /mcp/servers/{name}/tools."
+      },
+      "SkillDetail": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "has_stages": {
+            "type": "boolean",
+            "title": "Has Stages"
+          },
+          "instructions": {
+            "type": "string",
+            "title": "Instructions"
+          },
+          "stages": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stages"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "has_stages",
+          "instructions"
+        ],
+        "title": "SkillDetail",
+        "description": "Full skill detail including raw instructions and optional stages."
+      },
+      "SkillListResponse": {
+        "properties": {
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/SkillSummary"
+            },
+            "type": "array",
+            "title": "Skills"
+          }
+        },
+        "type": "object",
+        "required": [
+          "skills"
+        ],
+        "title": "SkillListResponse",
+        "description": "Response for GET /skills."
+      },
+      "SkillSummary": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "has_stages": {
+            "type": "boolean",
+            "title": "Has Stages"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "has_stages"
+        ],
+        "title": "SkillSummary",
+        "description": "Abbreviated skill info returned by the list endpoint."
+      },
+      "StatusResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "uptime_seconds": {
+            "type": "number",
+            "title": "Uptime Seconds"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "thread_count": {
+            "type": "integer",
+            "title": "Thread Count"
+          },
+          "mcp_servers": {
+            "items": {
+              "$ref": "#/components/schemas/MCPServerStatus"
+            },
+            "type": "array",
+            "title": "Mcp Servers"
+          },
+          "slack_connected": {
+            "type": "boolean",
+            "title": "Slack Connected"
+          },
+          "channel_enabled": {
+            "type": "boolean",
+            "title": "Channel Enabled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "uptime_seconds",
+          "model",
+          "thread_count",
+          "mcp_servers",
+          "slack_connected",
+          "channel_enabled"
+        ],
+        "title": "StatusResponse",
+        "description": "Response for GET /status."
+      },
       "SystemAlertBody": {
         "properties": {
           "alert": {
@@ -867,6 +1379,80 @@
         "title": "SystemAlertBody",
         "description": "Infrastructure or ops alert forwarded into a thread."
       },
+      "ThreadDetail": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "channel_type": {
+            "type": "string",
+            "title": "Channel Type"
+          },
+          "channel_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel Ref"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "message_count": {
+            "type": "integer",
+            "title": "Message Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "channel_type",
+          "state",
+          "created_at",
+          "message_count"
+        ],
+        "title": "ThreadDetail",
+        "description": "Full thread metadata returned by detail and list endpoints."
+      },
+      "ThreadListResponse": {
+        "properties": {
+          "threads": {
+            "items": {
+              "$ref": "#/components/schemas/ThreadDetail"
+            },
+            "type": "array",
+            "title": "Threads"
+          }
+        },
+        "type": "object",
+        "required": [
+          "threads"
+        ],
+        "title": "ThreadListResponse",
+        "description": "Response for GET /threads."
+      },
       "ThreadResponse": {
         "properties": {
           "thread_id": {
@@ -880,6 +1466,45 @@
         ],
         "title": "ThreadResponse",
         "description": "Standard response for all thread-mutating operations."
+      },
+      "ThreadServersRequest": {
+        "properties": {
+          "servers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Servers"
+          }
+        },
+        "type": "object",
+        "required": [
+          "servers"
+        ],
+        "title": "ThreadServersRequest",
+        "description": "Request body for PUT /threads/{id}/servers."
+      },
+      "ThreadServersResponse": {
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "title": "Thread Id"
+          },
+          "servers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Servers"
+          }
+        },
+        "type": "object",
+        "required": [
+          "thread_id",
+          "servers"
+        ],
+        "title": "ThreadServersResponse",
+        "description": "Response for GET/PUT /threads/{id}/servers."
       },
       "UsageInfo": {
         "properties": {

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from enum import StrEnum, auto
 from typing import Any
 
@@ -82,6 +83,11 @@ class Thread:
 
     #: Optional external reference (e.g. Slack channel ID).
     channel_ref: str | None = None
+
+    #: When the thread was created (ISO-8601 UTC).
+    created_at: str = field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+    )
 
     #: MCP servers attached to this thread (by name from config).
     mcp_servers: list[str] = field(default_factory=list)
@@ -422,6 +428,7 @@ class ThreadManager:
             history=history,
             channel_type=row.get("channel_type", ChannelType.HTTP_API),
             channel_ref=row.get("channel_ref"),
+            created_at=row.get("created_at", datetime.now(timezone.utc).isoformat()),
             _store=self.store,
         )
         if row.get("metadata") and isinstance(row["metadata"], dict):

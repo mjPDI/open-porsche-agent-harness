@@ -219,6 +219,7 @@ class TestFullRestart:
                 resp = await client.post(
                     "/v1/chat/completions",
                     json={"messages": [{"role": "user", "content": "compat thread"}]},
+                    headers={"x-thread-create": "true"},
                 )
                 compat_thread_id = resp.headers["x-thread-id"]
 
@@ -260,6 +261,7 @@ class TestFullRestart:
                 resp = await client.post(
                     "/v1/chat/completions",
                     json={"messages": [{"role": "user", "content": "turn 1"}]},
+                    headers={"x-thread-create": "true"},
                 )
                 thread_id = resp.headers["x-thread-id"]
                 assert (

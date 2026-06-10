@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import os
 import signal
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -26,6 +27,8 @@ from .mcp_routes import router as mcp_router
 from .mcp_routes import thread_mcp_router
 from .openai_compat import router as openai_router
 from .routes import hooks_router, router
+from .skill_routes import router as skill_router
+from .status_routes import router as status_router
 from .store import MessageStore
 from .thread import ThreadManager
 
@@ -142,6 +145,9 @@ async def lifespan(app: FastAPI):
     config = load_config()
     setup_logging(config)
 
+    app.state.config = config
+    app.state.started_at = time.time()
+
     api_base = None
     process = None
     tasks = []
@@ -197,11 +203,11 @@ async def lifespan(app: FastAPI):
     else:
         model = config.model.default
 
-    # Set up Slack adapter if tokens are present
+    # Set up Slack adapter if enabled in config and tokens are present
     adapter = None
     slack_bot_token = os.environ.get("SLACK_BOT_TOKEN")
     slack_app_token = os.environ.get("SLACK_APP_TOKEN")
-    if slack_bot_token and slack_app_token:
+    if config.channel.enabled and slack_bot_token and slack_app_token:
         respond_to = {EventType(e) for e in config.channel.respond_to}
         adapter = SlackAdapter(
             bot_token=slack_bot_token,
@@ -295,6 +301,8 @@ app.include_router(hooks_router)
 app.include_router(openai_router)
 app.include_router(mcp_router)
 app.include_router(thread_mcp_router, prefix="/threads")
+app.include_router(skill_router)
+app.include_router(status_router)
 
 
 @app.get("/")

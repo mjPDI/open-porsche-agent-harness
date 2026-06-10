@@ -14,6 +14,22 @@ class ServerListResponse(BaseModel):
     servers: list[dict]
 
 
+class ServerToolItem(BaseModel):
+    """A single tool exposed by an MCP server."""
+
+    name: str
+    description: str
+    parameters: dict
+
+
+class ServerToolsResponse(BaseModel):
+    """Response for GET /mcp/servers/{name}/tools."""
+
+    server: str
+    connected: bool
+    tools: list[ServerToolItem]
+
+
 class ThreadServersRequest(BaseModel):
     """Request body for PUT /threads/{id}/servers."""
 
@@ -34,6 +50,39 @@ async def list_available_servers(request: Request):
     if registry is None:
         return ServerListResponse(servers=[])
     return ServerListResponse(servers=registry.get_available_servers())
+
+
+@router.get("/servers/{name}/tools", response_model=ServerToolsResponse)
+async def get_server_tools(name: str, request: Request):
+    """List tools for a specific MCP server.
+
+    Returns the raw (non-namespaced) tool info for the given server.
+    """
+    registry = request.app.state.mcp_registry
+    if registry is None:
+        raise HTTPException(status_code=404, detail=f"MCP server '{name}' not found")
+
+    # Check if server is configured at all
+    if name not in registry._configs:
+        raise HTTPException(status_code=404, detail=f"MCP server '{name}' not found")
+
+    conn = registry._connections.get(name)
+    if conn is None or not conn.is_connected:
+        return ServerToolsResponse(server=name, connected=False, tools=[])
+
+    tools = [
+        ServerToolItem(
+            name=tool.name,
+            description=tool.description or "",
+            parameters=(
+                tool.inputSchema
+                if tool.inputSchema
+                else {"type": "object", "properties": {}}
+            ),
+        )
+        for tool in conn._tools
+    ]
+    return ServerToolsResponse(server=name, connected=True, tools=tools)
 
 
 thread_mcp_router = APIRouter(tags=["threads"])

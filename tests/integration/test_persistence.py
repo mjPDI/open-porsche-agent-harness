@@ -101,6 +101,7 @@ class TestPersistence:
         resp = await client.post(
             "/v1/chat/completions",
             json={"messages": [{"role": "user", "content": "hi"}]},
+            headers={"x-thread-create": "true"},
         )
         assert resp.status_code == 200
         thread_id = resp.headers["x-thread-id"]
@@ -212,7 +213,8 @@ class TestPersistence:
 
         # Verify gone from active thread list
         resp = await client.get("/threads")
-        assert thread_id not in resp.json()["threads"]
+        thread_ids = [t["id"] for t in resp.json()["threads"]]
+        assert thread_id not in thread_ids
 
         # Verify also gone from SQLite store
         store = _get_store(client)
@@ -237,6 +239,7 @@ class TestMultiTurnCompletions:
         resp1 = await client.post(
             "/v1/chat/completions",
             json={"messages": [{"role": "user", "content": "hello"}]},
+            headers={"x-thread-create": "true"},
         )
         assert resp1.status_code == 200
         thread_id = resp1.headers["x-thread-id"]
@@ -268,6 +271,7 @@ class TestMultiTurnCompletions:
         resp1 = await client.post(
             "/v1/chat/completions",
             json={"messages": [{"role": "user", "content": "turn 1"}]},
+            headers={"x-thread-create": "true"},
         )
         thread_id = resp1.headers["x-thread-id"]
 
@@ -418,6 +422,7 @@ class TestLazyLoading:
         resp = await client.post(
             "/v1/chat/completions",
             json={"messages": [{"role": "user", "content": "from completions"}]},
+            headers={"x-thread-create": "true"},
         )
         thread_id = resp.headers["x-thread-id"]
 

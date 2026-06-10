@@ -60,6 +60,18 @@ class ThreadResponse(BaseModel):
     thread_id: str
 
 
+class ThreadDetail(BaseModel):
+    """Full thread metadata returned by detail and list endpoints."""
+
+    id: str
+    channel_type: str
+    channel_ref: str | None = None
+    state: str
+    metadata: dict | None = None
+    created_at: str
+    message_count: int
+
+
 # --- Routes ---
 
 
@@ -185,11 +197,97 @@ async def get_history(thread_id: str, request: Request):
     return history
 
 
-@router.get("")
+class ThreadListResponse(BaseModel):
+    """Response for GET /threads."""
+
+    threads: list[ThreadDetail]
+
+
+@router.get("", response_model=ThreadListResponse)
 async def list_threads(request: Request):
-    """List all active thread IDs."""
+    """List all threads with full metadata.
+
+    Merges in-memory threads with persisted threads from the SQLite
+    store, deduplicated by ID.
+    """
     manager = request.app.state.thread_manager
-    return {"threads": list(manager._threads.keys())}
+
+    seen: set[str] = set()
+    details: list[ThreadDetail] = []
+
+    # In-memory threads
+    for thread in manager._threads.values():
+        details.append(
+            ThreadDetail(
+                id=thread.id,
+                channel_type=thread.channel_type,
+                channel_ref=thread.channel_ref,
+                state=str(thread.state),
+                metadata=thread.metadata or None,
+                created_at=thread.created_at,
+                message_count=len(thread.history),
+            )
+        )
+        seen.add(thread.id)
+
+    # Merge persisted threads not currently in memory
+    if manager.store:
+        stored = await manager.store.list_threads()
+        counts = await manager.store.get_all_message_counts()
+        for row in stored:
+            if row["id"] not in seen:
+                details.append(
+                    ThreadDetail(
+                        id=row["id"],
+                        channel_type=row["channel_type"],
+                        channel_ref=row.get("channel_ref"),
+                        state=row["state"],
+                        metadata=row.get("metadata"),
+                        created_at=row["created_at"],
+                        message_count=counts.get(row["id"], 0),
+                    )
+                )
+
+    return ThreadListResponse(threads=details)
+
+
+@router.get("/{thread_id}", response_model=ThreadDetail)
+async def get_thread(thread_id: str, request: Request):
+    """Return full metadata for a single thread.
+
+    Checks in-memory threads first, then falls back to the SQLite store.
+    """
+    manager = request.app.state.thread_manager
+
+    # In-memory first
+    thread = manager._threads.get(thread_id)
+    if thread:
+        return ThreadDetail(
+            id=thread.id,
+            channel_type=thread.channel_type,
+            channel_ref=thread.channel_ref,
+            state=str(thread.state),
+            metadata=thread.metadata or None,
+            created_at=thread.created_at,
+            message_count=len(thread.history),
+        )
+
+    # Fallback to store
+    if manager.store:
+        row = await manager.store.get_thread(thread_id)
+        if row:
+            msg_count = await manager.store.get_message_count(thread_id)
+            return ThreadDetail(
+                id=row["id"],
+                channel_type=row["channel_type"],
+                channel_ref=row.get("channel_ref"),
+                state=row["state"],
+                metadata=row.get("metadata"),
+                created_at=row["created_at"],
+                message_count=msg_count,
+            )
+
+    raise HTTPException(status_code=404, detail=f"Thread '{thread_id}' not found")
 
 
 @router.delete("/{thread_id}", status_code=204)

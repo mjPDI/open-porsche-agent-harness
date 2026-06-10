@@ -1,0 +1,77 @@
+initial_stage: summarize
+fresh_trigger_keywords:
+  - summarize
+  - standup
+  - process
+  - run
+  - start
+context:
+  - transcript
+
+stages:
+  summarize:
+    directive: |
+      CURRENT TASK: Summarize the standup transcript.
+      Read the transcript and produce the structured standup summary
+      as described in the skill instructions (Per-Person Updates, Action Items,
+      Tickets Referenced, Decisions/Announcements).
+
+      AFTER your summary, present this gate:
+      ```
+      Does this standup summary look correct?
+
+      1. ✅ Looks good — publish to Confluence
+      2. ✏️  I want to modify something
+      3. ❌ Cancel
+      ```
+
+      STOP HERE. Do NOT output a publish_confluence block. Wait for the user to approve.
+    gate:
+      - label: "✅ Looks good — publish to Confluence"
+        next: publish
+      - label: "✏️ I want to modify something"
+        next: revise
+      - label: "❌ Cancel"
+        next: done
+
+  revise:
+    directive: |
+      CURRENT TASK: Revise the standup summary.
+      The previous summary is provided in the workflow state context below.
+      The user's feedback: {user_message}
+
+      Apply their requested changes to the summary and re-present the full revised version.
+
+      AFTER the revised summary, present this gate again:
+      ```
+      Does this standup summary look correct?
+
+      1. ✅ Looks good — publish to Confluence
+      2. ✏️  I want to modify more
+      3. ❌ Cancel
+      ```
+
+      STOP HERE. Wait for the user to approve.
+    gate:
+      - label: "✅ Looks good — publish to Confluence"
+        next: publish
+      - label: "✏️ I want to modify more"
+        next: revise
+      - label: "❌ Cancel"
+        next: done
+
+  publish:
+    directive: |
+      CURRENT TASK: Publish the approved standup summary to Confluence.
+      The user approved the summary from the previous stage.
+
+      Now output a `publish_confluence` action block with:
+      - "space_key": "VPPA"
+      - "parent_id": "448626692"
+      - "title": "Standup — YYYY-MM-DD" (use the date from the transcript filename)
+      - "body": the approved summary converted to HTML storage format
+
+      Include the FULL summary as HTML. Do NOT skip any sections.
+      Use proper HTML tags: <h2>, <h3>, <ul>, <li>, <strong>, <p>.
+      After the action block, confirm publication status to the user.
+    gate: []

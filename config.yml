@@ -12,6 +12,7 @@ model:
 
 channel:
   adapter: slack
+  enabled: false # Set to true to enable Slack Socket Mode
   respond_to:
     - message
     - cron_result

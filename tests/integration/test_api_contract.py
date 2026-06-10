@@ -52,7 +52,8 @@ class TestApiContract:
         assert resp.status_code == 200
         data = resp.json()
         assert "threads" in data
-        assert thread_id in data["threads"]
+        thread_ids = [t["id"] for t in data["threads"]]
+        assert thread_id in thread_ids
 
     async def test_get_history(self, client, mock_llm):
         resp = await client.post("/threads", json={"content": "hi"})
@@ -150,7 +151,8 @@ class TestApiContract:
         assert resp.status_code == 204
 
         resp = await client.get("/threads")
-        assert thread_id not in resp.json()["threads"]
+        thread_ids = [t["id"] for t in resp.json()["threads"]]
+        assert thread_id not in thread_ids
 
     # ------------------------------------------------------------------ #
     # Webhooks
@@ -192,8 +194,8 @@ class TestApiContract:
         assert "role" in choice["message"]
         assert "content" in choice["message"]
 
-        # Thread ID header
-        assert "x-thread-id" in resp.headers
+        # Stateless mode — no thread created, no X-Thread-ID header
+        assert "x-thread-id" not in resp.headers
 
     async def test_list_models(self, client):
         resp = await client.get("/v1/models")

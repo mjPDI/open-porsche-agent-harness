@@ -49,9 +49,11 @@ class ChannelConfig:
     """Communication channel configuration.
 
     respond_to controls which EventTypes trigger adapter.send() — unmatched events are silently ignored.
+    Set enabled=False to skip adapter startup even when credentials are present.
     """
 
     adapter: str = "slack"
+    enabled: bool = True
     respond_to: list[str] = field(default_factory=lambda: ["message"])
     slack: dict[str, Any] = field(default_factory=dict)
 
@@ -168,6 +170,9 @@ def load_config(path: Path | None = None) -> ServiceConfig:
     chan_raw = raw.get("channel", {})
     channel_config = ChannelConfig(
         adapter=chan_raw.get("adapter") or "slack",
+        enabled=_parse_bool(
+            os.environ.get("CHANNEL_ENABLED") or str(chan_raw.get("enabled", True))
+        ),
         respond_to=chan_raw.get("respond_to") or ["message"],
         slack=chan_raw.get("slack") or {},
     )

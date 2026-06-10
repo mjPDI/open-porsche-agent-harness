@@ -162,9 +162,9 @@ class TestListThreads:
         id2 = resp2.json()["thread_id"]
 
         resp = await client.get("/threads")
-        threads = resp.json()["threads"]
-        assert id1 in threads
-        assert id2 in threads
+        thread_ids = [t["id"] for t in resp.json()["threads"]]
+        assert id1 in thread_ids
+        assert id2 in thread_ids
 
 
 class TestDeleteThread:
