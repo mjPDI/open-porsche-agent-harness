@@ -55,6 +55,8 @@ async def test_processes_single_event(mock_run_event):
         api_base=None,
         approval_config=None,
         mcp_registry=None,
+        system_prompt_override=None,
+        pre_user_content=None,
     )
 
 
@@ -68,7 +70,7 @@ async def test_processes_events_in_fifo_order(mock_run_event):
     call_order = []
 
     async def track_order(
-        t, e, *, model, api_base=None, approval_config=None, mcp_registry=None
+        t, e, *, model, api_base=None, approval_config=None, mcp_registry=None, **kwargs
     ):
         call_order.append(e.data["content"])
         return _make_result(e)
@@ -96,7 +98,7 @@ async def test_processes_events_sequentially(mock_run_event):
     max_concurrent = 0
 
     async def slow_handler(
-        t, e, *, model, api_base=None, approval_config=None, mcp_registry=None
+        t, e, *, model, api_base=None, approval_config=None, mcp_registry=None, **kwargs
     ):
         active.append(1)
         nonlocal max_concurrent

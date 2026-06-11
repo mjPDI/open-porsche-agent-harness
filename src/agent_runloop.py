@@ -134,6 +134,8 @@ async def run_event(
     api_base: str | None = None,
     approval_config: Any = None,  # ApprovalConfig from config.py
     mcp_registry: Any = None,  # MCPRegistry from mcp_registry.py
+    system_prompt_override: str | None = None,  # Skill prompt from skills.py
+    pre_user_content: str | None = None,  # Stage directive injected before user msg
 ) -> RunResult:
     """Process a single event through the full invocation loop.
 
@@ -143,11 +145,18 @@ async def run_event(
 
     Mutates ``thread.history`` directly and also persists to SQLite via
     ``thread.add_message`` / ``thread._store``.
+
+    If *system_prompt_override* is provided (e.g. from a skill's SKILL.md),
+    it replaces the default event-type prompt.  If *pre_user_content* is
+    provided (e.g. a stage directive), it is injected as a user message
+    before the event content.
     """
-    system_prompt = SYSTEM_PROMPTS[event.type]
+    system_prompt = system_prompt_override or SYSTEM_PROMPTS[event.type]
     user_content = format_event_as_system_instruction(event)
 
     # Append the incoming event to thread history
+    if pre_user_content:
+        await thread.add_message("user", pre_user_content)
     await thread.add_message(
         "user", user_content, event_type=event.type.value, event_id=event.id
     )

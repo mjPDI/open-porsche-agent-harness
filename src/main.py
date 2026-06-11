@@ -28,6 +28,7 @@ from .mcp_routes import thread_mcp_router
 from .openai_compat import router as openai_router
 from .routes import hooks_router, router
 from .skill_routes import router as skill_router
+from .skills import SkillLoader
 from .status_routes import router as status_router
 from .store import MessageStore
 from .thread import ThreadManager
@@ -220,12 +221,19 @@ async def lifespan(app: FastAPI):
     await store.init()
     app.state.store = store
 
+    # Initialize skill loader
+    from .skills import SkillLoader
+
+    skill_loader = SkillLoader()
+    app.state.skill_loader = skill_loader
+
     # Initialize thread manager with the proxy URL
     app.state.thread_manager = ThreadManager(
         model=model,
         api_base=api_base,
         adapter=adapter,
         store=store,
+        skill_loader=skill_loader,
     )
 
     # Start MCP registry
@@ -251,6 +259,9 @@ async def lifespan(app: FastAPI):
         app.state.mcp_registry = None
 
     app.state.thread_manager.mcp_registry = registry
+
+    # Skill loader for workflow endpoints
+    app.state.skill_loader = SkillLoader()
 
     # Start adapter after ThreadManager so it can push events
     if adapter:

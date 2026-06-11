@@ -142,6 +142,7 @@ async def _drain_queue(
     approval_config: ApprovalConfig | None = None,
     api_base: str | None = None,
     mcp_registry: Any = None,
+    skill_loader: Any = None,
 ) -> None:
     """Background task that processes events sequentially for a thread.
 
@@ -198,6 +199,16 @@ async def _drain_queue(
             event_type=event.type,
         )
         try:
+            # Check if a skill is active and build skill-aware prompts
+            system_prompt_override = None
+            pre_user_content = None
+            if skill_loader:
+                from .skills import build_skill_prompt, get_workflow_state
+
+                prompt_result = build_skill_prompt(thread, skill_loader)
+                if prompt_result is not None:
+                    system_prompt_override, pre_user_content = prompt_result
+
             result = await run_event(
                 thread,
                 event,
@@ -205,8 +216,45 @@ async def _drain_queue(
                 api_base=api_base,
                 approval_config=approval_config,
                 mcp_registry=mcp_registry,
+                system_prompt_override=system_prompt_override,
+                pre_user_content=pre_user_content,
             )
             if result.status == RunStatus.COMPLETED:
+                # If a skill is active, update stage history with the result
+                if skill_loader:
+                    from .skills import (
+                        _now_iso,
+                        _persist_metadata,
+                        _truncate,
+                        get_workflow_state,
+                    )
+
+                    wf_state = get_workflow_state(thread)
+                    if wf_state and wf_state.stage_history:
+                        # Mark the current stage entry as at_gate or completed
+                        current_entry = wf_state.stage_history[-1]
+                        if current_entry.status == "running":
+                            # Check if the current stage has a gate
+                            skill_def = skill_loader.get_skill(wf_state.skill)
+                            has_gate = False
+                            if skill_def and skill_def.stages_config:
+                                stages = skill_def.stages_config.get("stages", {})
+                                stage_def = stages.get(wf_state.stage, {})
+                                gate = stage_def.get("gate", [])
+                                has_gate = bool(gate)
+
+                            current_entry.summary = _truncate(result.content)
+                            if has_gate:
+                                current_entry.status = "at_gate"
+                            else:
+                                current_entry.status = "completed"
+                                current_entry.completed_at = _now_iso()
+                            # Persist updated state
+                            from .skills import set_workflow_state
+
+                            set_workflow_state(thread, wf_state)
+                            await _persist_metadata(thread)
+
                 logger.info(
                     "event_completed",
                     thread_id=thread.id,
@@ -363,6 +411,7 @@ class ThreadManager:
         api_base: str | None = None,
         store: MessageStore | None = None,
         mcp_registry: Any = None,
+        skill_loader: Any = None,
     ) -> None:
         self.model = model
         self.adapter = adapter
@@ -370,6 +419,7 @@ class ThreadManager:
         self.api_base = api_base
         self.store = store
         self.mcp_registry: Any = mcp_registry
+        self.skill_loader: Any = skill_loader
         self._threads: dict[str, Thread] = {}
 
     async def _create_thread(
@@ -403,6 +453,7 @@ class ThreadManager:
                 approval_config=self.approval_config,
                 api_base=self.api_base,
                 mcp_registry=self.mcp_registry,
+                skill_loader=self.skill_loader,
             )
         )
         self._threads[thread_id] = thread
@@ -444,6 +495,7 @@ class ThreadManager:
                 approval_config=self.approval_config,
                 api_base=self.api_base,
                 mcp_registry=self.mcp_registry,
+                skill_loader=self.skill_loader,
             )
         )
         self._threads[thread_id] = thread
