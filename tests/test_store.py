@@ -61,12 +61,14 @@ class TestInit:
         cursor = await store._db.execute("PRAGMA journal_mode")
         row = await cursor.fetchone()
         # :memory: databases cannot use WAL; SQLite silently keeps 'memory'
+        assert row is not None
         assert row[0] == "memory"
 
     async def test_foreign_keys_enabled(self, store: MessageStore) -> None:
         assert store._db is not None
         cursor = await store._db.execute("PRAGMA foreign_keys")
         row = await cursor.fetchone()
+        assert row is not None
         assert row[0] == 1
 
 

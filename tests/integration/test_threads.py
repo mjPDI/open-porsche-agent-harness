@@ -12,7 +12,7 @@ or mock_llm.side_effect.
 
 import asyncio
 
-from .conftest import FakeFunction, FakeToolCall, make_text_response, make_tool_response
+from .conftest import make_text_response
 
 
 class TestHealthCheck:

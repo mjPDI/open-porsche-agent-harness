@@ -288,7 +288,7 @@ async def advance_stage(
     thread: Any,
     option_value: str,
     message: str | None,
-    skill_loader: SkillLoader,
+    skill_loader: Any,
 ) -> str:
     """Advance to the next stage based on a gate response.
 
@@ -391,7 +391,7 @@ async def advance_stage(
 
 def build_skill_prompt(
     thread: Any,
-    skill_loader: SkillLoader,
+    skill_loader: Any,
 ) -> tuple[str, str | None] | None:
     """Build the system prompt and stage directive for the current stage.
 
@@ -535,7 +535,7 @@ def derive_happy_path(stages_config: dict[str, Any]) -> list[str]:
 async def activate_skill(
     thread: Any,
     skill_name: str,
-    skill_loader: SkillLoader,
+    skill_loader: Any,
 ) -> WorkflowState:
     """Activate a skill on a thread.
 

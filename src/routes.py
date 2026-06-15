@@ -433,10 +433,13 @@ def _build_workflow_response(thread, skill_loader, workflow_state) -> WorkflowRe
 
     # Load the stages config from the skill
     skill_data = skill_loader.get_skill(skill_name)
-    stages_config = (skill_data or {}).get("stages", {})
+    stages_config = (skill_data.stages_config if skill_data else None) or {}
 
     # Derive the linear happy path
     happy_path = derive_happy_path(stages_config)
+
+    # The individual stage definitions live under the "stages" key.
+    stages_defs = stages_config.get("stages", {})
 
     # Build a lookup of completed/in-progress stages from history
     history_map: dict[str, StageHistoryEntry] = {}
@@ -448,7 +451,7 @@ def _build_workflow_response(thread, skill_loader, workflow_state) -> WorkflowRe
 
     for idx, stage_name in enumerate(happy_path):
         history_entry = history_map.get(stage_name)
-        stage_cfg = stages_config.get(stage_name, {})
+        stage_cfg = stages_defs.get(stage_name, {})
 
         # Determine status
         if history_entry is not None:
@@ -539,8 +542,9 @@ async def respond_to_gate(thread_id: str, body: GateBody, request: Request):
         raise HTTPException(status_code=400, detail="No skill is active on this thread")
 
     skill_data = skill_loader.get_skill(ws.skill)
-    stages_config = (skill_data or {}).get("stages", {})
-    current_cfg = stages_config.get(ws.stage, {})
+    stages_config = (skill_data.stages_config if skill_data else None) or {}
+    stages = stages_config.get("stages", {})
+    current_cfg = stages.get(ws.stage, {})
     gate_entries = current_cfg.get("gate", [])
     if not gate_entries:
         raise HTTPException(
@@ -548,7 +552,10 @@ async def respond_to_gate(thread_id: str, body: GateBody, request: Request):
             detail=f"Stage '{ws.stage}' does not have a gate (stage is still running)",
         )
 
-    result = await advance_stage(thread, body.option, body.message, skill_loader)
+    try:
+        result = await advance_stage(thread, body.option, body.message, skill_loader)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
     if result != "done":
         # Enqueue a synthetic event to trigger the next stage

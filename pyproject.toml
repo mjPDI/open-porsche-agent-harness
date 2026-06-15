@@ -18,6 +18,12 @@ dependencies = [
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 pythonpath = ["."]
+filterwarnings = [
+    # structlog config nit — format_exc_info redundant with pretty printing
+    "ignore:Remove `format_exc_info`:UserWarning:structlog",
+    # logger opens file handlers per-test without teardown; harmless in tests
+    "ignore:unclosed file:ResourceWarning",
+]
 
 [dependency-groups]
 dev = [

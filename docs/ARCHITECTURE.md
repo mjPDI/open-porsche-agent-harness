@@ -1,6 +1,6 @@
 # Open Porsche — Architecture
 
-**Last updated:** 2026-06-09
+**Last updated:** 2026-06-11
 
 ---
 
@@ -380,19 +380,22 @@ Three approval levels per tool:
 | Core agent loop | ✅ Built | Thread management, event system, runloop |
 | SQLite persistence | ✅ Built | Threads + messages, WAL mode, restoration |
 | Slack adapter | ✅ Built | Socket Mode, bidirectional thread mapping |
-| OpenAI-compatible API | ✅ Built | Works with Open WebUI and similar tools |
+| OpenAI-compatible API | ✅ Built | `/v1/chat/completions` stateless + opt-in threaded mode |
 | Webhook ingress | ✅ Built | `POST /hooks/{source}` |
 | MCP Registry | ✅ Built | Dynamic tool discovery, call routing |
 | Atlassian MCP | ✅ Configured | Jira + Confluence via `mcp-atlassian` |
 | Skills (11 total) | ✅ Imported | From onedrive-transcriber repo |
 | Copilot API proxy | ✅ Built | Node.js subprocess, model auto-selection |
-| 207 tests | ✅ Passing | Unit + integration |
-| Skill routing in harness | 🚧 Not started | Skills exist but harness doesn't route to them yet |
+| Workflow stage machine | ✅ Built | `src/skills.py` — SkillLoader, stage state, advance_stage, build_skill_prompt |
+| Workflow API | ✅ Built | GET /workflow, POST /gate, POST/DELETE /skill |
+| Skill-aware drain queue | ✅ Built | `_drain_queue` injects skill prompts, updates stage status |
+| 331 tests | ✅ Passing | Unit + integration + E2E, 0 warnings |
+| Streaming responses | ⏳ Deferred | `stream` field accepted but not implemented; tackle after UI |
+| Implicit skill routing | 🚧 Phase 2 | Classify chat messages → auto-activate skills |
+| WebSocket push | 🚧 Phase 2 | Real-time stage updates (currently polling) |
+| Web UI | 🚧 Next | React + Vite + Tailwind under `/web` |
 | Transcriber → harness hook | 🚧 Not started | Transcriber needs to POST to harness on completion |
-| Workflow state machine | 🚧 Not started | Only raw threads, no stage tracking |
 | Context window management | 🚧 Not started | 3-layer system planned |
-| Task registry | 🚧 Not started | Composable stages planned |
-| Web UI | 🚧 Not started | Using Open WebUI for testing |
 
 ---
 

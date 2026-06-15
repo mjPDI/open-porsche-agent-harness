@@ -40,6 +40,25 @@ CREATE TABLE IF NOT EXISTS messages (
 
 CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, id);
 CREATE INDEX IF NOT EXISTS idx_threads_channel ON threads(channel_type);
+
+CREATE TABLE IF NOT EXISTS context_items (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    label TEXT NOT NULL,
+    content TEXT NOT NULL,
+    source TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS thread_context (
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    context_id TEXT NOT NULL REFERENCES context_items(id) ON DELETE CASCADE,
+    attached_at TEXT NOT NULL,
+    PRIMARY KEY (thread_id, context_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_context_items_kind ON context_items(kind);
+CREATE INDEX IF NOT EXISTS idx_thread_context_thread ON thread_context(thread_id);
 """
 
 
@@ -249,3 +268,154 @@ class MessageStore:
             (json.dumps(metadata), thread_id),
         )
         await self._db.commit()
+
+    # --- Context items ---
+
+    async def create_context_item(
+        self,
+        item_id: str,
+        kind: str,
+        label: str,
+        content: str,
+        source: str | None = None,
+    ) -> dict:
+        """Create a new context item. Returns the created item as a dict."""
+        assert self._db is not None
+        created_at = datetime.now(timezone.utc).isoformat()
+        await self._db.execute(
+            "INSERT INTO context_items (id, kind, label, content, source, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (item_id, kind, label, content, source, created_at),
+        )
+        await self._db.commit()
+        return {
+            "id": item_id,
+            "kind": kind,
+            "label": label,
+            "content": content,
+            "source": source,
+            "created_at": created_at,
+        }
+
+    async def get_context_item(self, item_id: str) -> dict | None:
+        """Return a context item or None if not found."""
+        assert self._db is not None
+        cursor = await self._db.execute(
+            "SELECT id, kind, label, content, source, created_at "
+            "FROM context_items WHERE id = ?",
+            (item_id,),
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            return None
+        return {
+            "id": row["id"],
+            "kind": row["kind"],
+            "label": row["label"],
+            "content": row["content"],
+            "source": row["source"],
+            "created_at": row["created_at"],
+        }
+
+    async def list_context_items(self, kind: str | None = None) -> list[dict]:
+        """List context items, optionally filtered by kind.
+
+        Returns items without the full content field for list views.
+        """
+        assert self._db is not None
+        if kind is not None:
+            cursor = await self._db.execute(
+                "SELECT id, kind, label, LENGTH(content) as content_length, source, created_at "
+                "FROM context_items WHERE kind = ? ORDER BY created_at DESC",
+                (kind,),
+            )
+        else:
+            cursor = await self._db.execute(
+                "SELECT id, kind, label, LENGTH(content) as content_length, source, created_at "
+                "FROM context_items ORDER BY created_at DESC",
+            )
+        rows = await cursor.fetchall()
+        return [
+            {
+                "id": row["id"],
+                "kind": row["kind"],
+                "label": row["label"],
+                "content_length": row["content_length"],
+                "source": row["source"],
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
+
+    async def delete_context_item(self, item_id: str) -> bool:
+        """Delete a context item and its thread attachments. Returns True if found."""
+        assert self._db is not None
+        # Delete from join table first (FK cascade would also handle this)
+        await self._db.execute(
+            "DELETE FROM thread_context WHERE context_id = ?", (item_id,)
+        )
+        cursor = await self._db.execute(
+            "DELETE FROM context_items WHERE id = ?", (item_id,)
+        )
+        await self._db.commit()
+        return cursor.rowcount > 0
+
+    # --- Thread context attachments ---
+
+    async def get_thread_context(self, thread_id: str) -> list[dict]:
+        """Return context items attached to a thread (full content included)."""
+        assert self._db is not None
+        cursor = await self._db.execute(
+            "SELECT ci.id, ci.kind, ci.label, ci.content, ci.source, ci.created_at, "
+            "tc.attached_at "
+            "FROM thread_context tc "
+            "JOIN context_items ci ON tc.context_id = ci.id "
+            "WHERE tc.thread_id = ? ORDER BY tc.attached_at",
+            (thread_id,),
+        )
+        rows = await cursor.fetchall()
+        return [
+            {
+                "id": row["id"],
+                "kind": row["kind"],
+                "label": row["label"],
+                "content": row["content"],
+                "source": row["source"],
+                "created_at": row["created_at"],
+                "attached_at": row["attached_at"],
+            }
+            for row in rows
+        ]
+
+    async def set_thread_context(
+        self, thread_id: str, context_ids: list[str]
+    ) -> list[str]:
+        """Replace the context items attached to a thread.
+
+        Returns the list of valid context_ids that were actually attached
+        (ignores IDs that don't exist in context_items).
+        """
+        assert self._db is not None
+        attached_at = datetime.now(timezone.utc).isoformat()
+
+        # Remove existing attachments
+        await self._db.execute(
+            "DELETE FROM thread_context WHERE thread_id = ?", (thread_id,)
+        )
+
+        # Validate context_ids exist and insert
+        attached: list[str] = []
+        for cid in context_ids:
+            cursor = await self._db.execute(
+                "SELECT id FROM context_items WHERE id = ?", (cid,)
+            )
+            if await cursor.fetchone():
+                await self._db.execute(
+                    "INSERT INTO thread_context (thread_id, context_id, attached_at) "
+                    "VALUES (?, ?, ?)",
+                    (thread_id, cid, attached_at),
+                )
+                attached.append(cid)
+
+        await self._db.commit()
+        return attached

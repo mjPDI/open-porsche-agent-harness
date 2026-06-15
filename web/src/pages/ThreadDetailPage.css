@@ -1,0 +1,64 @@
+.thread-detail {
+    display: flex;
+    height: 100%;
+    min-height: calc(100vh - 1px);
+}
+
+.thread-detail-chat {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.thread-detail-header {
+    padding: 16px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.thread-detail-title {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+}
+
+.thread-detail-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.thread-detail-sidebar {
+    width: 360px;
+    flex-shrink: 0;
+    border-left: 1px solid #e0e0e0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+}
+
+@media (prefers-color-scheme: dark) {
+    .thread-detail-sidebar {
+        border-left-color: #333;
+    }
+}
+
+@media (max-width: 900px) {
+    .thread-detail {
+        flex-direction: column;
+    }
+
+    .thread-detail-sidebar {
+        width: 100%;
+        border-left: none;
+        border-top: 1px solid #e0e0e0;
+    }
+
+    @media (prefers-color-scheme: dark) {
+        .thread-detail-sidebar {
+            border-top-color: #333;
+        }
+    }
+}

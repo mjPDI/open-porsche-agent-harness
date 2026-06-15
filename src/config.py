@@ -261,6 +261,6 @@ def _expand_env_vars(value: str) -> str:
     import re
 
     def _replace(match: re.Match) -> str:
-        return os.environ.get(match.group(1), match.group(0))
+        return os.environ.get(match.group(1)) or match.group(0)
 
     return re.sub(r"\$\{([^}]+)}", _replace, value)

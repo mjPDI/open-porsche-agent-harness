@@ -240,7 +240,7 @@ async def run_event(
         # Check approval levels for all tool calls
         if approval_config:
             levels = [
-                _get_approval_level(tc.function.name, approval_config)
+                _get_approval_level(tc.function.name or "", approval_config)
                 for tc in assistant_msg.tool_calls
             ]
             if "require" in levels:
@@ -302,8 +302,9 @@ async def run_event(
         # Collect notify-level tool names for caller awareness
         if approval_config:
             for tc in assistant_msg.tool_calls:
-                if _get_approval_level(tc.function.name, approval_config) == "notify":
-                    notify_actions.append(tc.function.name)
+                name = tc.function.name or ""
+                if _get_approval_level(name, approval_config) == "notify":
+                    notify_actions.append(name)
 
     # Shouldn't reach here, but just in case
     return RunResult(

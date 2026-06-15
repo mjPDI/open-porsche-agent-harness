@@ -143,6 +143,7 @@ async def _drain_queue(
     api_base: str | None = None,
     mcp_registry: Any = None,
     skill_loader: Any = None,
+    store: Any = None,
 ) -> None:
     """Background task that processes events sequentially for a thread.
 
@@ -208,6 +209,18 @@ async def _drain_queue(
                 prompt_result = build_skill_prompt(thread, skill_loader)
                 if prompt_result is not None:
                     system_prompt_override, pre_user_content = prompt_result
+
+            # Inject attached context items into the prompt
+            if store:
+                context_items = await store.get_thread_context(thread.id)
+                if context_items:
+                    context_block = "\n\n## Attached Context\n\n"
+                    for ctx in context_items:
+                        context_block += f"### {ctx['label']} ({ctx['kind']})\n\n{ctx['content']}\n\n---\n\n"
+                    if pre_user_content:
+                        pre_user_content = context_block + pre_user_content
+                    else:
+                        pre_user_content = context_block
 
             result = await run_event(
                 thread,
@@ -454,6 +467,7 @@ class ThreadManager:
                 api_base=self.api_base,
                 mcp_registry=self.mcp_registry,
                 skill_loader=self.skill_loader,
+                store=self.store,
             )
         )
         self._threads[thread_id] = thread
@@ -496,6 +510,7 @@ class ThreadManager:
                 api_base=self.api_base,
                 mcp_registry=self.mcp_registry,
                 skill_loader=self.skill_loader,
+                store=self.store,
             )
         )
         self._threads[thread_id] = thread

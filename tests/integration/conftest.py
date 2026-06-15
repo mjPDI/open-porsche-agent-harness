@@ -5,7 +5,6 @@ Provides an async HTTP client backed by the real FastAPI app,
 with litellm mocked and copilot-api subprocess skipped.
 """
 
-import os
 from dataclasses import dataclass
 from unittest.mock import AsyncMock, patch
 

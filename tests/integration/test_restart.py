@@ -26,6 +26,7 @@ from .conftest import make_text_response
 
 async def _wait_for_assistant(client, thread_id, timeout=5.0):
     """Poll until the thread has an assistant response."""
+    resp = None
     start = time.time()
     while time.time() - start < timeout:
         resp = await client.get(f"/threads/{thread_id}/history")
@@ -33,6 +34,7 @@ async def _wait_for_assistant(client, thread_id, timeout=5.0):
         if any(m.get("role") == "assistant" for m in history):
             return history
         await asyncio.sleep(0.1)
+    assert resp is not None
     return resp.json()
 
 

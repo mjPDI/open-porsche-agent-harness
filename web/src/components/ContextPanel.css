@@ -1,0 +1,263 @@
+.context-panel {
+  padding: 16px;
+  border-top: 1px solid #e0e0e0;
+}
+
+.context-panel-title {
+  font-size: 14px;
+  font-weight: 700;
+  margin: 0 0 4px;
+}
+
+.context-panel-hint {
+  font-size: 12px;
+  color: #666;
+  margin: 0 0 12px;
+}
+
+.context-list {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.context-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.02);
+}
+
+.context-item-icon {
+  flex-shrink: 0;
+  font-size: 16px;
+}
+
+.context-item-info {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.context-item-label {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.context-item-meta {
+  font-size: 11px;
+  color: #888;
+}
+
+.context-item-remove {
+  flex-shrink: 0;
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-size: 14px;
+  color: #999;
+  padding: 2px 4px;
+  border-radius: 4px;
+  line-height: 1;
+}
+
+.context-item-remove:hover {
+  background: rgba(0, 0, 0, 0.08);
+  color: #e53935;
+}
+
+.context-empty {
+  font-size: 12px;
+  color: #888;
+  margin: 0 0 12px;
+  font-style: italic;
+}
+
+/* Add context controls */
+.context-add-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.context-add-row {
+  display: flex;
+  gap: 6px;
+}
+
+.context-add-btn {
+  font-size: 12px;
+  padding: 4px 10px;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+  color: inherit;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.context-add-btn:hover {
+  background: rgba(0, 0, 0, 0.04);
+  border-color: #999;
+}
+
+/* Paste form */
+.context-paste-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.context-paste-input {
+  font-size: 12px;
+  padding: 6px 8px;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+}
+
+.context-paste-textarea {
+  font-size: 12px;
+  padding: 6px 8px;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  min-height: 80px;
+  resize: vertical;
+  font-family: inherit;
+}
+
+.context-paste-select {
+  font-size: 12px;
+  padding: 6px 8px;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+}
+
+.context-paste-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+/* Catalog picker */
+.context-catalog {
+  margin-top: 4px;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.context-catalog-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+  transition: background 0.15s;
+  border-bottom: 1px solid #eee;
+}
+
+.context-catalog-item:last-child {
+  border-bottom: none;
+}
+
+.context-catalog-item:hover {
+  background: rgba(0, 0, 0, 0.04);
+}
+
+.context-catalog-item input[type="checkbox"] {
+  flex-shrink: 0;
+}
+
+.context-catalog-info {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.context-catalog-label {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.context-catalog-meta {
+  font-size: 11px;
+  color: #888;
+}
+
+.context-catalog-empty {
+  padding: 12px;
+  text-align: center;
+  font-size: 12px;
+  color: #888;
+}
+
+.context-catalog-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .context-panel {
+    border-top-color: #333;
+  }
+  .context-panel-hint {
+    color: #999;
+  }
+  .context-item {
+    background: rgba(255, 255, 255, 0.04);
+  }
+  .context-item-meta {
+    color: #777;
+  }
+  .context-item-remove:hover {
+    background: rgba(255, 255, 255, 0.08);
+  }
+  .context-empty {
+    color: #777;
+  }
+  .context-add-btn {
+    border-color: #555;
+  }
+  .context-add-btn:hover {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: #777;
+  }
+  .context-paste-input,
+  .context-paste-textarea,
+  .context-paste-select {
+    border-color: #555;
+  }
+  .context-catalog {
+    border-color: #555;
+  }
+  .context-catalog-item {
+    border-bottom-color: #333;
+  }
+  .context-catalog-item:hover {
+    background: rgba(255, 255, 255, 0.06);
+  }
+  .context-catalog-meta {
+    color: #777;
+  }
+}

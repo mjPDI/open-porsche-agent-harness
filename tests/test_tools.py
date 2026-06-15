@@ -1,4 +1,3 @@
-import pytest
 from conftest import FakeFunction, FakeToolCall
 
 from src.tools import (
@@ -46,8 +45,9 @@ class TestGetLitellmTools:
 class TestGetTool:
     def test_found(self, register_tool):
         register_tool("echo", lambda msg: msg)
-        assert get_tool("echo") is not None
-        assert get_tool("echo").name == "echo"
+        tool = get_tool("echo")
+        assert tool is not None
+        assert tool.name == "echo"
 
     def test_not_found(self):
         assert get_tool("nonexistent") is None

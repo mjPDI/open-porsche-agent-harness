@@ -20,6 +20,7 @@ from fastapi import FastAPI
 
 from .communication_channels.slack_adapter import SlackAdapter
 from .config import load_config
+from .context_routes import context_router, thread_context_router
 from .events import EventType
 from .logger import setup_logging
 from .mcp_registry import MCPRegistry, MCPServerConfig
@@ -32,6 +33,7 @@ from .skills import SkillLoader
 from .status_routes import router as status_router
 from .store import MessageStore
 from .thread import ThreadManager
+from .web_routes import mount_web_ui
 
 logger = structlog.get_logger()
 
@@ -222,8 +224,6 @@ async def lifespan(app: FastAPI):
     app.state.store = store
 
     # Initialize skill loader
-    from .skills import SkillLoader
-
     skill_loader = SkillLoader()
     app.state.skill_loader = skill_loader
 
@@ -259,9 +259,6 @@ async def lifespan(app: FastAPI):
         app.state.mcp_registry = None
 
     app.state.thread_manager.mcp_registry = registry
-
-    # Skill loader for workflow endpoints
-    app.state.skill_loader = SkillLoader()
 
     # Start adapter after ThreadManager so it can push events
     if adapter:
@@ -313,9 +310,15 @@ app.include_router(openai_router)
 app.include_router(mcp_router)
 app.include_router(thread_mcp_router, prefix="/threads")
 app.include_router(skill_router)
+app.include_router(context_router)
+app.include_router(thread_context_router)
 app.include_router(status_router)
 
 
 @app.get("/")
 async def root():
     return {"message": "Hello, World!"}
+
+
+# Mount web UI last — the /ui/* catch-all must not shadow API routes
+mount_web_ui(app)
