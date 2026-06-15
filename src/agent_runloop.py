@@ -151,7 +151,11 @@ async def run_event(
     provided (e.g. a stage directive), it is injected as a user message
     before the event content.
     """
-    system_prompt = system_prompt_override or SYSTEM_PROMPTS[event.type]
+    from datetime import datetime, timezone
+
+    base_prompt = system_prompt_override or SYSTEM_PROMPTS[event.type]
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    system_prompt = f"Current date: {today} (UTC)\n\n{base_prompt}"
     user_content = format_event_as_system_instruction(event)
 
     # Append the incoming event to thread history
