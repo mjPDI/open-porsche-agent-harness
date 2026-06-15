@@ -15,16 +15,9 @@ import type {
   ThreadContextResponse,
 } from "./types";
 
-const isDev = import.meta.env.DEV;
-
-/**
- * Build the base URL for API requests.
- * In dev mode, requests go through the Vite proxy at `/api/*`.
- * In production (served from FastAPI), requests go to the same origin.
- */
 function apiBase(path: string): string {
   const clean = path.startsWith("/") ? path : `/${path}`;
-  return isDev ? `/api${clean}` : clean;
+  return `/harness-api-v1${clean}`;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

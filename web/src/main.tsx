@@ -19,7 +19,7 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <PorscheDesignSystemProvider>
       <QueryClientProvider client={queryClient}>
-        <BrowserRouter basename="/ui">
+        <BrowserRouter>
           <App />
         </BrowserRouter>
       </QueryClientProvider>

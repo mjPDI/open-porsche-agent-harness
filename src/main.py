@@ -304,21 +304,17 @@ app = FastAPI(
     ),
     lifespan=lifespan,
 )
-app.include_router(router)
-app.include_router(hooks_router)
+API_PREFIX = "/harness-api-v1"
+app.include_router(router, prefix=API_PREFIX)
+app.include_router(hooks_router, prefix=API_PREFIX)
 app.include_router(openai_router)
-app.include_router(mcp_router)
-app.include_router(thread_mcp_router, prefix="/threads")
-app.include_router(skill_router)
-app.include_router(context_router)
-app.include_router(thread_context_router)
-app.include_router(status_router)
+app.include_router(mcp_router, prefix=API_PREFIX)
+app.include_router(thread_mcp_router, prefix=f"{API_PREFIX}/threads")
+app.include_router(skill_router, prefix=API_PREFIX)
+app.include_router(context_router, prefix=API_PREFIX)
+app.include_router(thread_context_router, prefix=API_PREFIX)
+app.include_router(status_router, prefix=API_PREFIX)
 
 
-@app.get("/")
-async def root():
-    return {"message": "Hello, World!"}
-
-
-# Mount web UI last — the /ui/* catch-all must not shadow API routes
+# Mount web UI last — the catch-all must not shadow API routes
 mount_web_ui(app)

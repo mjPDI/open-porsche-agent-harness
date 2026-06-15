@@ -1,11 +1,11 @@
-import { render, type RenderOptions } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
-import { PorscheDesignSystemProvider } from '@porsche-design-system/components-react'
-import type { ReactElement } from 'react'
+import { render, type RenderOptions } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
+import { PorscheDesignSystemProvider } from "@porsche-design-system/components-react";
+import type { ReactElement } from "react";
 
-interface CustomRenderOptions extends Omit<RenderOptions, 'wrapper'> {
-  initialEntries?: string[]
+interface CustomRenderOptions extends Omit<RenderOptions, "wrapper"> {
+  initialEntries?: string[];
 }
 
 function createTestQueryClient() {
@@ -14,28 +14,28 @@ function createTestQueryClient() {
       queries: { retry: false, gcTime: 0 },
       mutations: { retry: false },
     },
-  })
+  });
 }
 
 export function renderWithProviders(
   ui: ReactElement,
-  { initialEntries = ['/ui/'], ...options }: CustomRenderOptions = {},
+  { initialEntries = ["/"], ...options }: CustomRenderOptions = {},
 ) {
-  const queryClient = createTestQueryClient()
+  const queryClient = createTestQueryClient();
 
   function Wrapper({ children }: { children: React.ReactNode }) {
     return (
       <PorscheDesignSystemProvider>
         <QueryClientProvider client={queryClient}>
-          <MemoryRouter initialEntries={initialEntries} basename="/ui">
+          <MemoryRouter initialEntries={initialEntries}>
             {children}
           </MemoryRouter>
         </QueryClientProvider>
       </PorscheDesignSystemProvider>
-    )
+    );
   }
 
-  return { ...render(ui, { wrapper: Wrapper, ...options }), queryClient }
+  return { ...render(ui, { wrapper: Wrapper, ...options }), queryClient };
 }
 
-export { renderWithProviders as render }
+export { renderWithProviders as render };
