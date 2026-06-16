@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -11,6 +13,7 @@ from src.agent_runloop import (
     WRAP_UP_PROMPT,
     RunResult,
     RunStatus,
+    _execute_tool_call,
     run_event,
 )
 from src.events import CronResultEvent, ErrorEvent, MessageEvent
@@ -193,13 +196,17 @@ class TestRunEventLimits:
 class TestRunEventNoTools:
     @patch("src.agent_runloop.litellm.acompletion", new_callable=AsyncMock)
     async def test_no_registry(self, mock_llm):
+        """Without MCP registry, only static (built-in) tools are sent to litellm."""
         mock_llm.return_value = make_text_response("hi")
         thread = FakeThread()
         result = await run_event(thread, MessageEvent("hello"))
         assert result.status == RunStatus.COMPLETED
-        # Verify tools were not passed to litellm
+        # Built-in tools (search_context, attach_context) are always present
         call_kwargs = mock_llm.call_args
-        assert "tools" not in call_kwargs.kwargs
+        tools = call_kwargs.kwargs.get("tools", [])
+        names = [t["function"]["name"] for t in tools]
+        assert "search_context" in names
+        assert "attach_context" in names
 
     @patch("src.agent_runloop.litellm.acompletion", new_callable=AsyncMock)
     async def test_empty_tools(self, mock_llm):
@@ -207,3 +214,95 @@ class TestRunEventNoTools:
         thread = FakeThread()
         result = await run_event(thread, MessageEvent("hello"))
         assert result.status == RunStatus.COMPLETED
+
+
+class TestExecuteToolCallContext:
+    """Verify that _execute_tool_call forwards context to static tool handlers."""
+
+    async def test_context_forwarded_to_static_tool(self, register_tool):
+        """Context dict reaches execute_system_tool_call when passed through _execute_tool_call."""
+        from src.tools import STATIC_TOOLS, ToolDefinition
+
+        received = {}
+
+        async def capture_ctx(**kwargs):
+            received.update(kwargs)
+            return "ok"
+
+        td = ToolDefinition(
+            name="ctx_probe",
+            description="probes context",
+            parameters={},
+            handler=capture_ctx,
+            needs_context=True,
+        )
+        STATIC_TOOLS.append(td)
+        try:
+            tc = FakeToolCall(
+                id="tc-probe",
+                function=FakeFunction(name="ctx_probe", arguments="{}"),
+            )
+            context = {"store": "mock-store", "thread_id": "t-99"}
+            result = await _execute_tool_call(tc, context=context)
+            assert result["content"] == "ok"
+            assert received["_context"] is context
+        finally:
+            STATIC_TOOLS.remove(td)
+
+    async def test_no_context_when_none(self, register_tool):
+        """When context is None, _context is not injected into the handler."""
+        received = {}
+
+        def capture(**kwargs):
+            received.update(kwargs)
+            return "plain"
+
+        register_tool("no_ctx", capture)
+        tc = FakeToolCall(
+            id="tc-noctx",
+            function=FakeFunction(name="no_ctx", arguments="{}"),
+        )
+        result = await _execute_tool_call(tc, context=None)
+        assert result["content"] == "plain"
+        assert "_context" not in received
+
+
+class TestRunEventStoreParam:
+    """Verify run_event passes store through to tool execution."""
+
+    @patch("src.agent_runloop.litellm.acompletion", new_callable=AsyncMock)
+    async def test_store_passed_as_context_to_tools(self, mock_llm, register_tool):
+        """When store is provided, tools with needs_context=True receive it."""
+        from src.tools import STATIC_TOOLS, ToolDefinition
+
+        received = {}
+
+        async def capture_ctx(**kwargs):
+            received.update(kwargs)
+            return "got it"
+
+        td = ToolDefinition(
+            name="store_probe",
+            description="probes store in context",
+            parameters={},
+            handler=capture_ctx,
+            needs_context=True,
+        )
+        STATIC_TOOLS.append(td)
+        try:
+            tc = FakeToolCall(
+                id="tc-sp",
+                function=FakeFunction(name="store_probe", arguments="{}"),
+            )
+            mock_llm.side_effect = [
+                make_tool_response([tc]),
+                make_text_response("done"),
+            ]
+            thread = FakeThread(id="t-store")
+            fake_store = object()  # sentinel
+            result = await run_event(thread, MessageEvent("go"), store=fake_store)
+            assert result.status == RunStatus.COMPLETED
+            assert received["_context"]["store"] is fake_store
+            assert received["_context"]["thread_id"] == "t-store"
+        finally:
+            STATIC_TOOLS.remove(td)

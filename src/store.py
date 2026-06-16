@@ -15,6 +15,11 @@ import structlog
 
 log = structlog.get_logger()
 
+# Sentinel value for distinguishing 'not provided' from 'explicitly set to None'
+# in update methods. Used by update_context_item to allow setting group_id=None
+# (move to Uncategorized) vs not changing it at all.
+_UNSET = object()
+
 # Schema design: `threads` owns the channel identity (type + external ref)
 # and acts as the parent.  `messages` is an append-only log keyed by
 # auto-increment id, ordered within each thread for history replay.
@@ -41,8 +46,17 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, id);
 CREATE INDEX IF NOT EXISTS idx_threads_channel ON threads(channel_type);
 
+CREATE TABLE IF NOT EXISTS context_groups (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS context_items (
     id TEXT PRIMARY KEY,
+    group_id TEXT REFERENCES context_groups(id) ON DELETE SET NULL,
     kind TEXT NOT NULL,
     label TEXT NOT NULL,
     content TEXT NOT NULL,
@@ -59,7 +73,25 @@ CREATE TABLE IF NOT EXISTS thread_context (
 
 CREATE INDEX IF NOT EXISTS idx_context_items_kind ON context_items(kind);
 CREATE INDEX IF NOT EXISTS idx_thread_context_thread ON thread_context(thread_id);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS context_items_fts USING fts5(
+    label,
+    content,
+    kind,
+    content='context_items',
+    content_rowid='rowid'
+);
 """
+
+# Valid context item kinds. Validated in create_context_item() and
+# enforced via Pydantic Literal in the API layer.
+VALID_CONTEXT_KINDS: set[str] = {
+    "transcript",
+    "jira_ticket",
+    "confluence_page",
+    "text",
+    "skill_output",
+}
 
 
 class MessageStore:
@@ -86,9 +118,30 @@ class MessageStore:
         await self._db.execute("PRAGMA journal_mode=WAL")
         await self._db.execute("PRAGMA foreign_keys=ON")
         await self._db.executescript(_SCHEMA)
+        await self._migrate()
         await self._db.commit()
 
         log.info("store_initialized", db_path=self._db_path)
+
+    async def _migrate(self) -> None:
+        """Run forward-only schema migrations for existing databases.
+
+        Each migration is idempotent — safe to run on both fresh and
+        pre-existing databases.  SQLite's ALTER TABLE ADD COLUMN raises
+        OperationalError if the column already exists, so we catch and skip.
+        """
+        assert self._db is not None
+        import sqlite3
+
+        # v2: add group_id column to context_items (added in context store v2)
+        try:
+            await self._db.execute(
+                "ALTER TABLE context_items ADD COLUMN group_id TEXT "
+                "REFERENCES context_groups(id) ON DELETE SET NULL"
+            )
+            log.info("migration_applied", migration="add_context_items_group_id")
+        except sqlite3.OperationalError:
+            pass  # column already exists — fresh install or already migrated
 
     async def close(self) -> None:
         """Close the database connection."""
@@ -269,6 +322,151 @@ class MessageStore:
         )
         await self._db.commit()
 
+    # --- Context groups ---
+
+    async def create_context_group(
+        self, group_id: str, name: str, description: str | None = None
+    ) -> dict:
+        """Create a new context group. Returns the created group as a dict."""
+        assert self._db is not None
+        now = datetime.now(timezone.utc).isoformat()
+        await self._db.execute(
+            "INSERT INTO context_groups (id, name, description, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (group_id, name, description, now, now),
+        )
+        await self._db.commit()
+        return {
+            "id": group_id,
+            "name": name,
+            "description": description,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    async def get_context_group(self, group_id: str) -> dict | None:
+        """Return a context group with its item count, or None if not found."""
+        assert self._db is not None
+        cursor = await self._db.execute(
+            "SELECT cg.id, cg.name, cg.description, cg.created_at, cg.updated_at, "
+            "COUNT(ci.id) AS item_count "
+            "FROM context_groups cg "
+            "LEFT JOIN context_items ci ON ci.group_id = cg.id "
+            "WHERE cg.id = ? "
+            "GROUP BY cg.id",
+            (group_id,),
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            return None
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "description": row["description"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "item_count": row["item_count"],
+        }
+
+    async def list_context_groups(self) -> list[dict]:
+        """List all context groups sorted by updated_at DESC.
+
+        Each group includes an item_count field. Also includes a virtual
+        'Uncategorized' group (id=None) for items with no group_id, but
+        only when ungrouped items exist.
+        """
+        assert self._db is not None
+        cursor = await self._db.execute(
+            "SELECT cg.id, cg.name, cg.description, cg.created_at, cg.updated_at, "
+            "COUNT(ci.id) AS item_count "
+            "FROM context_groups cg "
+            "LEFT JOIN context_items ci ON ci.group_id = cg.id "
+            "GROUP BY cg.id "
+            "ORDER BY cg.updated_at DESC",
+        )
+        rows = await cursor.fetchall()
+        groups = [
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "description": row["description"],
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+                "item_count": row["item_count"],
+            }
+            for row in rows
+        ]
+
+        # Check for ungrouped items and add virtual Uncategorized group
+        cursor = await self._db.execute(
+            "SELECT COUNT(*) AS cnt FROM context_items WHERE group_id IS NULL"
+        )
+        row = await cursor.fetchone()
+        if row and row["cnt"] > 0:
+            groups.append(
+                {
+                    "id": None,
+                    "name": "Uncategorized",
+                    "description": None,
+                    "created_at": None,
+                    "updated_at": None,
+                    "item_count": row["cnt"],
+                }
+            )
+
+        return groups
+
+    async def update_context_group(
+        self,
+        group_id: str,
+        name: str | None = None,
+        description: str | None = None,
+    ) -> dict | None:
+        """Update a context group's name and/or description. Returns updated group or None if not found.
+
+        Uses a sentinel pattern: only fields that are explicitly passed get updated.
+        """
+        assert self._db is not None
+
+        # Check the group exists first
+        existing = await self.get_context_group(group_id)
+        if existing is None:
+            return None
+
+        updates: list[str] = []
+        params: list[str] = []
+        if name is not None:
+            updates.append("name = ?")
+            params.append(name)
+        if description is not None:
+            updates.append("description = ?")
+            params.append(description)
+
+        now = datetime.now(timezone.utc).isoformat()
+        updates.append("updated_at = ?")
+        params.append(now)
+        params.append(group_id)
+
+        await self._db.execute(
+            f"UPDATE context_groups SET {', '.join(updates)} WHERE id = ?",
+            params,
+        )
+        await self._db.commit()
+        return await self.get_context_group(group_id)
+
+    async def delete_context_group(self, group_id: str) -> bool:
+        """Delete a context group. Orphaned items get group_id = NULL (Uncategorized).
+
+        Returns True if the group existed and was deleted.
+        """
+        assert self._db is not None
+        # ON DELETE SET NULL handles orphaned items via FK constraint
+        cursor = await self._db.execute(
+            "DELETE FROM context_groups WHERE id = ?", (group_id,)
+        )
+        await self._db.commit()
+        return cursor.rowcount > 0
+
     # --- Context items ---
 
     async def create_context_item(
@@ -278,18 +476,30 @@ class MessageStore:
         label: str,
         content: str,
         source: str | None = None,
+        group_id: str | None = None,
     ) -> dict:
         """Create a new context item. Returns the created item as a dict."""
         assert self._db is not None
+        if kind not in VALID_CONTEXT_KINDS:
+            raise ValueError(
+                f"Invalid context kind '{kind}'. Must be one of: {sorted(VALID_CONTEXT_KINDS)}"
+            )
         created_at = datetime.now(timezone.utc).isoformat()
         await self._db.execute(
-            "INSERT INTO context_items (id, kind, label, content, source, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (item_id, kind, label, content, source, created_at),
+            "INSERT INTO context_items (id, group_id, kind, label, content, source, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (item_id, group_id, kind, label, content, source, created_at),
+        )
+        # Sync FTS index
+        await self._db.execute(
+            "INSERT INTO context_items_fts(rowid, label, content, kind) "
+            "SELECT rowid, label, content, kind FROM context_items WHERE id = ?",
+            (item_id,),
         )
         await self._db.commit()
         return {
             "id": item_id,
+            "group_id": group_id,
             "kind": kind,
             "label": label,
             "content": content,
@@ -301,7 +511,7 @@ class MessageStore:
         """Return a context item or None if not found."""
         assert self._db is not None
         cursor = await self._db.execute(
-            "SELECT id, kind, label, content, source, created_at "
+            "SELECT id, group_id, kind, label, content, source, created_at "
             "FROM context_items WHERE id = ?",
             (item_id,),
         )
@@ -310,6 +520,7 @@ class MessageStore:
             return None
         return {
             "id": row["id"],
+            "group_id": row["group_id"],
             "kind": row["kind"],
             "label": row["label"],
             "content": row["content"],
@@ -317,35 +528,105 @@ class MessageStore:
             "created_at": row["created_at"],
         }
 
-    async def list_context_items(self, kind: str | None = None) -> list[dict]:
-        """List context items, optionally filtered by kind.
+    async def list_context_items(
+        self, kind: str | None = None, group_id: object = _UNSET
+    ) -> list[dict]:
+        """List context items, optionally filtered by kind and/or group_id.
 
         Returns items without the full content field for list views.
+        Includes group_id and group_name via LEFT JOIN to context_groups.
+        Pass group_id=None to filter for ungrouped items only.
         """
         assert self._db is not None
+        base = (
+            "SELECT ci.id, ci.group_id, ci.kind, ci.label, "
+            "LENGTH(ci.content) as content_length, ci.source, ci.created_at, "
+            "cg.name AS group_name "
+            "FROM context_items ci "
+            "LEFT JOIN context_groups cg ON ci.group_id = cg.id"
+        )
+        where_clauses: list[str] = []
+        params: list = []
+
         if kind is not None:
-            cursor = await self._db.execute(
-                "SELECT id, kind, label, LENGTH(content) as content_length, source, created_at "
-                "FROM context_items WHERE kind = ? ORDER BY created_at DESC",
-                (kind,),
-            )
-        else:
-            cursor = await self._db.execute(
-                "SELECT id, kind, label, LENGTH(content) as content_length, source, created_at "
-                "FROM context_items ORDER BY created_at DESC",
-            )
+            where_clauses.append("ci.kind = ?")
+            params.append(kind)
+        if group_id is not _UNSET:
+            if group_id is None:
+                where_clauses.append("ci.group_id IS NULL")
+            else:
+                where_clauses.append("ci.group_id = ?")
+                params.append(group_id)
+
+        query = base
+        if where_clauses:
+            query += " WHERE " + " AND ".join(where_clauses)
+        query += " ORDER BY ci.created_at DESC"
+
+        cursor = await self._db.execute(query, params)
         rows = await cursor.fetchall()
         return [
             {
                 "id": row["id"],
+                "group_id": row["group_id"],
                 "kind": row["kind"],
                 "label": row["label"],
                 "content_length": row["content_length"],
                 "source": row["source"],
                 "created_at": row["created_at"],
+                "group_name": row["group_name"],
             }
             for row in rows
         ]
+
+    async def update_context_item(
+        self,
+        item_id: str,
+        label: str | None = None,
+        group_id: object = _UNSET,
+    ) -> dict | None:
+        """Update a context item's label and/or group assignment.
+
+        Uses a sentinel value (_UNSET) to distinguish 'not provided' from
+        'explicitly set to None' (which means move to Uncategorized).
+        Returns the updated item or None if not found.
+        """
+        assert self._db is not None
+
+        existing = await self.get_context_item(item_id)
+        if existing is None:
+            return None
+
+        updates: list[str] = []
+        params: list = []
+        if label is not None:
+            updates.append("label = ?")
+            params.append(label)
+        if group_id is not _UNSET:
+            updates.append("group_id = ?")
+            params.append(group_id)
+
+        if updates:
+            # Remove old FTS entry before updating the row
+            await self._db.execute(
+                "INSERT INTO context_items_fts(context_items_fts, rowid, label, content, kind) "
+                "SELECT 'delete', rowid, label, content, kind FROM context_items WHERE id = ?",
+                (item_id,),
+            )
+            params.append(item_id)
+            await self._db.execute(
+                f"UPDATE context_items SET {', '.join(updates)} WHERE id = ?",
+                params,
+            )
+            # Re-insert updated FTS entry
+            await self._db.execute(
+                "INSERT INTO context_items_fts(rowid, label, content, kind) "
+                "SELECT rowid, label, content, kind FROM context_items WHERE id = ?",
+                (item_id,),
+            )
+            await self._db.commit()
+
+        return await self.get_context_item(item_id)
 
     async def delete_context_item(self, item_id: str) -> bool:
         """Delete a context item and its thread attachments. Returns True if found."""
@@ -353,6 +634,12 @@ class MessageStore:
         # Delete from join table first (FK cascade would also handle this)
         await self._db.execute(
             "DELETE FROM thread_context WHERE context_id = ?", (item_id,)
+        )
+        # Remove from FTS index before deleting the row
+        await self._db.execute(
+            "INSERT INTO context_items_fts(context_items_fts, rowid, label, content, kind) "
+            "SELECT 'delete', rowid, label, content, kind FROM context_items WHERE id = ?",
+            (item_id,),
         )
         cursor = await self._db.execute(
             "DELETE FROM context_items WHERE id = ?", (item_id,)
@@ -419,3 +706,115 @@ class MessageStore:
 
         await self._db.commit()
         return attached
+
+    # --- Full-text search ---
+
+    async def rebuild_fts_index(self) -> None:
+        """Full FTS5 rebuild from the content table.
+
+        Called by the background sync daemon as a safety net.
+        """
+        assert self._db is not None
+        await self._db.execute(
+            "INSERT INTO context_items_fts(context_items_fts) VALUES('rebuild')"
+        )
+        await self._db.commit()
+
+    async def search_context_items(
+        self,
+        query: str | None = None,
+        kind: str | None = None,
+        group_id: str | None = None,
+        created_after: str | None = None,
+        created_before: str | None = None,
+        limit: int = 10,
+    ) -> tuple[list[dict], int]:
+        """Search context items using FTS5 full-text search and structured filters.
+
+        Combines free-text search (across label, content, kind) with optional
+        filters on kind, group_id, and date range. Returns (results, total_count)
+        where each result includes: id, kind, label, group_id, group_name,
+        content_length, snippet (first 200 chars), created_at.
+
+        When query is None, returns items matching the structured filters only.
+        """
+        assert self._db is not None
+
+        where_clauses: list[str] = []
+        params: list = []
+
+        if query is not None:
+            base = (
+                "SELECT ci.id, ci.kind, ci.label, ci.group_id, "
+                "LENGTH(ci.content) AS content_length, "
+                "SUBSTR(ci.content, 1, 200) AS snippet, "
+                "ci.created_at, cg.name AS group_name "
+                "FROM context_items_fts fts "
+                "JOIN context_items ci ON ci.rowid = fts.rowid "
+                "LEFT JOIN context_groups cg ON ci.group_id = cg.id"
+            )
+            count_base = (
+                "SELECT COUNT(*) AS cnt "
+                "FROM context_items_fts fts "
+                "JOIN context_items ci ON ci.rowid = fts.rowid "
+                "LEFT JOIN context_groups cg ON ci.group_id = cg.id"
+            )
+            where_clauses.append("context_items_fts MATCH ?")
+            params.append(query)
+        else:
+            base = (
+                "SELECT ci.id, ci.kind, ci.label, ci.group_id, "
+                "LENGTH(ci.content) AS content_length, "
+                "SUBSTR(ci.content, 1, 200) AS snippet, "
+                "ci.created_at, cg.name AS group_name "
+                "FROM context_items ci "
+                "LEFT JOIN context_groups cg ON ci.group_id = cg.id"
+            )
+            count_base = (
+                "SELECT COUNT(*) AS cnt "
+                "FROM context_items ci "
+                "LEFT JOIN context_groups cg ON ci.group_id = cg.id"
+            )
+
+        if kind is not None:
+            where_clauses.append("ci.kind = ?")
+            params.append(kind)
+        if group_id is not None:
+            where_clauses.append("ci.group_id = ?")
+            params.append(group_id)
+        if created_after is not None:
+            where_clauses.append("ci.created_at > ?")
+            params.append(created_after)
+        if created_before is not None:
+            where_clauses.append("ci.created_at < ?")
+            params.append(created_before)
+
+        where_sql = ""
+        if where_clauses:
+            where_sql = " WHERE " + " AND ".join(where_clauses)
+
+        # Get total count (pre-LIMIT)
+        cursor = await self._db.execute(count_base + where_sql, params)
+        count_row = await cursor.fetchone()
+        total_count = count_row["cnt"] if count_row else 0
+
+        # Get paginated results
+        result_query = base + where_sql + " ORDER BY ci.created_at DESC LIMIT ?"
+        cursor = await self._db.execute(result_query, params + [limit])
+        rows = await cursor.fetchall()
+
+        results = [
+            {
+                "id": row["id"],
+                "kind": row["kind"],
+                "label": row["label"],
+                "group_id": row["group_id"],
+                "group_name": row["group_name"],
+                "content_length": row["content_length"],
+                "snippet": row["snippet"],
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
+
+        return results, total_count

@@ -69,7 +69,7 @@ class TestFullRestart:
         # --- Lifecycle 1: create a thread ---
         transport = ASGITransport(app=app)
         async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
+            transport=transport, base_url="http://test/harness-api-v1"
         ) as client:
             async with app.router.lifespan_context(app):
                 resp = await client.post("/threads", json={"content": "survive this"})
@@ -84,7 +84,7 @@ class TestFullRestart:
 
         # --- Lifecycle 2: fresh boot against same DB ---
         async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
+            transport=transport, base_url="http://test/harness-api-v1"
         ) as client:
             async with app.router.lifespan_context(app):
                 # Access thread via API — triggers lazy load from SQLite
@@ -114,7 +114,7 @@ class TestFullRestart:
         # --- Lifecycle 1 ---
         transport = ASGITransport(app=app)
         async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
+            transport=transport, base_url="http://test/harness-api-v1"
         ) as client:
             async with app.router.lifespan_context(app):
                 resp = await client.post(
@@ -125,7 +125,7 @@ class TestFullRestart:
 
         # --- Lifecycle 2 ---
         async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
+            transport=transport, base_url="http://test/harness-api-v1"
         ) as client:
             async with app.router.lifespan_context(app):
                 # Count messages before sending the new one
@@ -175,7 +175,7 @@ class TestFullRestart:
 
         # --- Lifecycle 1: create 3 threads ---
         async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
+            transport=transport, base_url="http://test/harness-api-v1"
         ) as client:
             async with app.router.lifespan_context(app):
                 for msg in ["alpha", "beta", "gamma"]:
@@ -186,7 +186,7 @@ class TestFullRestart:
 
         # --- Lifecycle 2: all three should be accessible via lazy loading ---
         async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
+            transport=transport, base_url="http://test/harness-api-v1"
         ) as client:
             async with app.router.lifespan_context(app):
                 for tid in thread_ids:
@@ -210,7 +210,7 @@ class TestFullRestart:
 
         # --- Lifecycle 1: create threads via different channels ---
         async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
+            transport=transport, base_url="http://test/harness-api-v1"
         ) as client:
             async with app.router.lifespan_context(app):
                 # HTTP API thread
@@ -219,7 +219,7 @@ class TestFullRestart:
 
                 # OpenAI compat thread
                 resp = await client.post(
-                    "/v1/chat/completions",
+                    "http://test/v1/chat/completions",
                     json={"messages": [{"role": "user", "content": "compat thread"}]},
                     headers={"x-thread-create": "true"},
                 )
@@ -227,7 +227,7 @@ class TestFullRestart:
 
         # --- Lifecycle 2: verify channel types ---
         async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
+            transport=transport, base_url="http://test/harness-api-v1"
         ) as client:
             async with app.router.lifespan_context(app):
                 store = app.state.store
@@ -257,11 +257,11 @@ class TestFullRestart:
 
         # --- Lifecycle 1: first turn ---
         async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
+            transport=transport, base_url="http://test/harness-api-v1"
         ) as client:
             async with app.router.lifespan_context(app):
                 resp = await client.post(
-                    "/v1/chat/completions",
+                    "http://test/v1/chat/completions",
                     json={"messages": [{"role": "user", "content": "turn 1"}]},
                     headers={"x-thread-create": "true"},
                 )
@@ -273,11 +273,11 @@ class TestFullRestart:
 
         # --- Lifecycle 2: second turn using same thread_id ---
         async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
+            transport=transport, base_url="http://test/harness-api-v1"
         ) as client:
             async with app.router.lifespan_context(app):
                 resp = await client.post(
-                    "/v1/chat/completions",
+                    "http://test/v1/chat/completions",
                     json={"messages": [{"role": "user", "content": "turn 2"}]},
                     headers={"x-thread-id": thread_id},
                 )

@@ -187,6 +187,7 @@ async def _drain_queue(
                 approval_config,
                 api_base,
                 mcp_registry=mcp_registry,
+                store=store,
             )
             thread._queue.task_done()
             continue
@@ -231,6 +232,7 @@ async def _drain_queue(
                 mcp_registry=mcp_registry,
                 system_prompt_override=system_prompt_override,
                 pre_user_content=pre_user_content,
+                store=store,  # enables built-in tools to access context store
             )
             if result.status == RunStatus.COMPLETED:
                 # If a skill is active, update stage history with the result
@@ -334,6 +336,7 @@ async def _handle_approval(
     approval_config: ApprovalConfig | None,
     api_base: str | None = None,
     mcp_registry: Any = None,
+    store: Any = None,
 ) -> None:
     """Resolve an approval event while thread is in AWAITING_APPROVAL state.
 
@@ -366,7 +369,11 @@ async def _handle_approval(
                         arguments=tc_dict["arguments"],
                     ),
                 )
-                tool_msg = await execute_system_tool_call(tc)
+                # Build context for tools that need runtime state
+                tool_context = (
+                    {"store": store, "thread_id": thread.id} if store else None
+                )
+                tool_msg = await execute_system_tool_call(tc, context=tool_context)
                 await thread.add_message(tool_msg["role"], tool_msg["content"])
 
         thread.pending_approval = None
@@ -393,6 +400,7 @@ async def _handle_approval(
                 api_base=api_base,
                 approval_config=approval_config,
                 mcp_registry=mcp_registry,
+                store=store,  # enables built-in tools to access context store
             )
             if result.status == RunStatus.AWAITING_APPROVAL:
                 thread.state = ThreadState.AWAITING_APPROVAL

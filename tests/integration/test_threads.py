@@ -16,10 +16,11 @@ from .conftest import make_text_response
 
 
 class TestHealthCheck:
-    async def test_root(self, client):
-        resp = await client.get("/")
+    async def test_status(self, client):
+        resp = await client.get("/status")
         assert resp.status_code == 200
-        assert resp.json() == {"message": "Hello, World!"}
+        data = resp.json()
+        assert "status" in data
 
 
 class TestCreateThread:

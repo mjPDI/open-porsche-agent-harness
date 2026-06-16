@@ -91,11 +91,14 @@ def _get_approval_level(tool_name: str, approval_config: ApprovalConfig | None) 
 async def _execute_tool_call(
     tool_call: Any,
     mcp_registry: Any = None,
+    context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Route a tool call to either a static handler or an MCP server.
 
     Tool names containing ``__`` are MCP tools (format: ``server__tool``).
     All others are static tools from the local registry.
+    The optional context dict is forwarded to static tool handlers that need
+    runtime state (store, thread_id).
     """
     name = tool_call.function.name
 
@@ -118,7 +121,7 @@ async def _execute_tool_call(
             )
     else:
         # Static tool — use existing handler
-        return await execute_system_tool_call(tool_call)
+        return await execute_system_tool_call(tool_call, context=context)
 
 
 # ---------------------------------------------------------------------------
@@ -136,6 +139,7 @@ async def run_event(
     mcp_registry: Any = None,  # MCPRegistry from mcp_registry.py
     system_prompt_override: str | None = None,  # Skill prompt from skills.py
     pre_user_content: str | None = None,  # Stage directive injected before user msg
+    store: Any = None,  # MessageStore — passed through to tool handlers
 ) -> RunResult:
     """Process a single event through the full invocation loop.
 
@@ -288,11 +292,17 @@ async def run_event(
                 pending_tool_calls=pending,
             )
 
+        # Build tool context for handlers that need store/thread access
+        tool_context = {"store": store, "thread_id": thread.id} if store else None
+
         # Execute all tool calls and append results to history.
         # Same split as assistant messages: in-memory gets the full dict
         # (including tool_call_id), SQLite gets only role + content.
         tool_results = await asyncio.gather(
-            *[_execute_tool_call(tc, mcp_registry) for tc in assistant_msg.tool_calls]
+            *[
+                _execute_tool_call(tc, mcp_registry, context=tool_context)
+                for tc in assistant_msg.tool_calls
+            ]
         )
         for tool_msg in tool_results:
             thread.history.append(tool_msg)

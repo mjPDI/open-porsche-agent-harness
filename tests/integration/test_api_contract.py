@@ -30,10 +30,11 @@ class TestApiContract:
     # Root
     # ------------------------------------------------------------------ #
 
-    async def test_root(self, client):
-        resp = await client.get("/")
+    async def test_status(self, client):
+        resp = await client.get("/status")
         assert resp.status_code == 200
-        assert resp.json() == {"message": "Hello, World!"}
+        data = resp.json()
+        assert "status" in data
 
     # ------------------------------------------------------------------ #
     # Thread CRUD
@@ -175,8 +176,9 @@ class TestApiContract:
     # ------------------------------------------------------------------ #
 
     async def test_chat_completions(self, client, mock_llm):
+        # /v1/* is at app root, not under /harness-api-v1
         resp = await client.post(
-            "/v1/chat/completions",
+            "http://test/v1/chat/completions",
             json={"messages": [{"role": "user", "content": "hi"}]},
         )
         assert resp.status_code == 200
@@ -200,7 +202,8 @@ class TestApiContract:
         assert "x-thread-id" not in resp.headers
 
     async def test_list_models(self, client):
-        resp = await client.get("/v1/models")
+        # /v1/* is at app root, not under /harness-api-v1
+        resp = await client.get("http://test/v1/models")
         assert resp.status_code == 200
         data = resp.json()
         assert data["object"] == "list"

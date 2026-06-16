@@ -223,6 +223,26 @@ async def lifespan(app: FastAPI):
     await store.init()
     app.state.store = store
 
+    # Start FTS5 background rebuild daemon — safety net that catches any
+    # FTS index drift (e.g. from manual DB edits or crash mid-write).
+    # Inline sync on create/update/delete handles the normal case.
+    fts_interval = config.storage.fts_rebuild_interval
+    fts_task: asyncio.Task | None = None
+
+    async def _fts_sync_loop(interval: int) -> None:
+        """Periodically rebuild the FTS5 index from the content table."""
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                await store.rebuild_fts_index()
+                logger.debug("fts_rebuild_complete")
+            except Exception:
+                logger.warning("fts_rebuild_failed", exc_info=True)
+
+    if fts_interval > 0:
+        fts_task = asyncio.create_task(_fts_sync_loop(fts_interval))
+        logger.info("fts_sync_started", interval_seconds=fts_interval)
+
     # Initialize skill loader
     skill_loader = SkillLoader()
     app.state.skill_loader = skill_loader
@@ -276,6 +296,8 @@ async def lifespan(app: FastAPI):
     yield
 
     # Shutdown
+    if fts_task is not None:
+        fts_task.cancel()
     if adapter:
         await adapter.stop()
     await app.state.thread_manager.shutdown()
