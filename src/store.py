@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import aiosqlite
 import structlog
@@ -143,6 +144,16 @@ class MessageStore:
         except sqlite3.OperationalError:
             pass  # column already exists — fresh install or already migrated
 
+        # v3: persist tool_call metadata so reloaded threads send valid history
+        for col, col_type in [("tool_calls", "JSON"), ("tool_call_id", "TEXT")]:
+            try:
+                await self._db.execute(
+                    f"ALTER TABLE messages ADD COLUMN {col} {col_type}"
+                )
+                log.info("migration_applied", migration=f"add_messages_{col}")
+            except sqlite3.OperationalError:
+                pass  # column already exists
+
     async def close(self) -> None:
         """Close the database connection."""
         if self._db is not None:
@@ -182,6 +193,8 @@ class MessageStore:
         content: str,
         event_type: str | None = None,
         event_id: str | None = None,
+        tool_calls: str | None = None,
+        tool_call_id: str | None = None,
     ) -> None:
         """Append a message to a thread.
 
@@ -190,25 +203,54 @@ class MessageStore:
         assert self._db is not None
         created_at = datetime.now(timezone.utc).isoformat()
         await self._db.execute(
-            "INSERT INTO messages (thread_id, role, content, event_type, event_id, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (thread_id, role, content, event_type, event_id, created_at),
+            "INSERT INTO messages (thread_id, role, content, event_type, event_id, "
+            "tool_calls, tool_call_id, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                thread_id,
+                role,
+                content,
+                event_type,
+                event_id,
+                tool_calls,
+                tool_call_id,
+                created_at,
+            ),
         )
         await self._db.commit()
 
     async def get_history(self, thread_id: str) -> list[dict]:
         """Return the message history for a thread as ``[{role, content}, ...]``.
 
-        Returns the same shape as ``thread.history``, but WITHOUT tool_call
-        metadata (tool_calls, tool_call_id) — those live only in-memory.
+        Includes ``tool_calls`` on assistant messages and ``tool_call_id`` on
+        tool messages when present, so reloaded threads produce valid LLM
+        history.
+
+        Legacy rows written before the v3 migration have NULL tool metadata.
+        Tool-role messages without a ``tool_call_id`` are invalid for the
+        LLM API and are silently dropped to avoid 400/500 errors.
         """
         assert self._db is not None
         cursor = await self._db.execute(
-            "SELECT role, content FROM messages WHERE thread_id = ? ORDER BY id",
+            "SELECT role, content, tool_calls, tool_call_id "
+            "FROM messages WHERE thread_id = ? ORDER BY id",
             (thread_id,),
         )
         rows = await cursor.fetchall()
-        return [{"role": row["role"], "content": row["content"]} for row in rows]
+        history: list[dict] = []
+        for row in rows:
+            # Drop legacy tool messages that lack a tool_call_id — they are
+            # invalid for the chat completions API and would cause 400/500s.
+            if row["role"] == "tool" and not row["tool_call_id"]:
+                continue
+
+            msg: dict[str, Any] = {"role": row["role"], "content": row["content"]}
+            if row["tool_calls"]:
+                msg["tool_calls"] = json.loads(row["tool_calls"])
+            if row["tool_call_id"]:
+                msg["tool_call_id"] = row["tool_call_id"]
+            history.append(msg)
+        return history
 
     async def get_thread(self, thread_id: str) -> dict | None:
         """Return thread metadata or ``None`` if not found."""

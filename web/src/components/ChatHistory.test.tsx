@@ -2,52 +2,44 @@ import { describe, it, expect } from "vitest";
 import { screen } from "@testing-library/react";
 import { render } from "../test/test-utils";
 import ChatHistory from "./ChatHistory";
-import { mockMessage } from "../test/mocks";
-import type { ThreadMessage } from "../api/types";
+import { mockDisplayMessage } from "../test/mocks";
+import type { DisplayMessage } from "../api/types";
 
 describe("ChatHistory", () => {
   it("renders empty state when no messages", () => {
-    render(<ChatHistory messages={[]} />);
+    render(<ChatHistory messages={[]} status="idle" activeTools={[]} />);
 
-    // Should show an empty state indicator or simply render without crashing
-    // Even if no specific container class, component should render
-    expect(screen.queryByText(/hello/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/no messages yet/i)).toBeInTheDocument();
   });
 
   it("renders user messages with user styling", () => {
-    const messages: ThreadMessage[] = [
-      mockMessage({ role: "user", content: "Hello from user" }),
+    const messages: DisplayMessage[] = [
+      mockDisplayMessage({ role: "user", content: "Hello from user" }),
     ];
-    render(<ChatHistory messages={messages} />);
+    render(<ChatHistory messages={messages} status="idle" activeTools={[]} />);
 
     expect(screen.getByText(/hello from user/i)).toBeInTheDocument();
   });
 
   it("renders assistant messages with assistant styling", () => {
-    const messages: ThreadMessage[] = [
-      mockMessage({ role: "assistant", content: "Hello from assistant" }),
+    const messages: DisplayMessage[] = [
+      mockDisplayMessage({
+        role: "assistant",
+        content: "Hello from assistant",
+      }),
     ];
-    render(<ChatHistory messages={messages} />);
+    render(<ChatHistory messages={messages} status="idle" activeTools={[]} />);
 
     expect(screen.getByText(/hello from assistant/i)).toBeInTheDocument();
   });
 
-  it("renders system messages distinctly", () => {
-    const messages: ThreadMessage[] = [
-      mockMessage({ role: "system", content: "System notification" }),
-    ];
-    render(<ChatHistory messages={messages} />);
-
-    expect(screen.getByText(/system notification/i)).toBeInTheDocument();
-  });
-
   it("renders multiple messages in order", () => {
-    const messages: ThreadMessage[] = [
-      mockMessage({ role: "user", content: "First message" }),
-      mockMessage({ role: "assistant", content: "Second message" }),
-      mockMessage({ role: "user", content: "Third message" }),
+    const messages: DisplayMessage[] = [
+      mockDisplayMessage({ role: "user", content: "First message" }),
+      mockDisplayMessage({ role: "assistant", content: "Second message" }),
+      mockDisplayMessage({ role: "user", content: "Third message" }),
     ];
-    render(<ChatHistory messages={messages} />);
+    render(<ChatHistory messages={messages} status="idle" activeTools={[]} />);
 
     const first = screen.getByText(/first message/i);
     const second = screen.getByText(/second message/i);
@@ -67,38 +59,50 @@ describe("ChatHistory", () => {
   });
 
   it("displays message content correctly", () => {
-    const messages: ThreadMessage[] = [
-      mockMessage({
+    const messages: DisplayMessage[] = [
+      mockDisplayMessage({
         role: "assistant",
         content:
           "Here is a detailed response with **markdown** and special chars: <>&",
       }),
     ];
-    render(<ChatHistory messages={messages} />);
+    render(<ChatHistory messages={messages} status="idle" activeTools={[]} />);
 
-    // The raw text content should be present (markdown may or may not be rendered)
     expect(
       screen.getByText(/here is a detailed response/i),
     ).toBeInTheDocument();
   });
 
-  it("shows timestamps", () => {
-    const timestamp = "2025-06-10T14:30:00.000Z";
-    const messages: ThreadMessage[] = [
-      mockMessage({ role: "user", content: "Timed message", timestamp }),
+  it("shows thinking indicator when status is thinking", () => {
+    render(<ChatHistory messages={[]} status="thinking" activeTools={[]} />);
+
+    expect(screen.getByText(/agent is thinking/i)).toBeInTheDocument();
+  });
+
+  it("shows tool activity when status is tool_calling", () => {
+    render(
+      <ChatHistory
+        messages={[]}
+        status="tool_calling"
+        activeTools={[{ id: "call_1", name: "jira_search" }]}
+      />,
+    );
+
+    expect(screen.getByText(/jira_search/i)).toBeInTheDocument();
+  });
+
+  it("shows streaming cursor for in-progress messages", () => {
+    const messages: DisplayMessage[] = [
+      mockDisplayMessage({
+        role: "assistant",
+        content: "Streaming text...",
+        isStreaming: true,
+      }),
     ];
-    const { container } = render(<ChatHistory messages={messages} />);
+    const { container } = render(
+      <ChatHistory messages={messages} status="thinking" activeTools={[]} />,
+    );
 
-    // Look for some representation of the timestamp in the DOM
-    // The component might format the date differently, so check for partial match
-    const html = container.innerHTML;
-    const hasTimeInfo =
-      html.includes("14:30") ||
-      html.includes("2:30") ||
-      html.includes("Jun") ||
-      html.includes("2025") ||
-      container.querySelector("time") !== null;
-
-    expect(hasTimeInfo).toBe(true);
+    expect(container.querySelector(".streaming-cursor")).not.toBeNull();
   });
 });

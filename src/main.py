@@ -30,6 +30,7 @@ from .openai_compat import router as openai_router
 from .routes import hooks_router, router
 from .skill_routes import router as skill_router
 from .skills import SkillLoader
+from .sse_routes import router as sse_router
 from .status_routes import router as status_router
 from .store import MessageStore
 from .thread import ThreadManager
@@ -44,8 +45,9 @@ COPILOT_API_DIR = Path(__file__).resolve().parent.parent / "copilot-api"
 # names — the ``openai/`` routing prefix is added at call time in
 # agent_runloop.py.
 MODEL_PREFERENCE = [
-    "claude-opus-4.6",
+    "claude-haiku-4.5",
     "claude-sonnet-4.6",
+    "claude-opus-4.6",
 ]
 
 # Auto-generated at startup so developers can see which models the running
@@ -336,6 +338,7 @@ app.include_router(skill_router, prefix=API_PREFIX)
 app.include_router(context_router, prefix=API_PREFIX)
 app.include_router(thread_context_router, prefix=API_PREFIX)
 app.include_router(status_router, prefix=API_PREFIX)
+app.include_router(sse_router, prefix=f"{API_PREFIX}/threads")
 
 
 # Mount web UI last — the catch-all must not shadow API routes

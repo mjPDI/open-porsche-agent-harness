@@ -102,6 +102,31 @@ class Thread:
     #: thread is first registered with a ``ThreadManager``.
     _task: asyncio.Task | None = field(default=None, repr=False)
 
+    #: Connected SSE subscribers. Each gets a bounded queue of events.
+    _subscribers: list[asyncio.Queue] = field(default_factory=list)
+
+    def subscribe(self) -> asyncio.Queue:
+        """Create a new subscriber queue and register it. Returns the queue for the SSE endpoint to consume."""
+        q: asyncio.Queue = asyncio.Queue(maxsize=256)
+        self._subscribers.append(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue) -> None:
+        """Remove a subscriber queue. Safe to call if already removed."""
+        try:
+            self._subscribers.remove(q)
+        except ValueError:
+            pass
+
+    async def emit(self, event_type: str, data: Any = None) -> None:
+        """Push an event to all subscribers. Drops the event for any subscriber whose queue is full (backpressure)."""
+        event = {"type": event_type, "data": data}
+        for q in self._subscribers:
+            try:
+                q.put_nowait(event)
+            except asyncio.QueueFull:
+                pass  # slow client — they'll need to reconnect
+
     async def add_message(
         self,
         role: str,
@@ -124,6 +149,10 @@ class Thread:
                 event_type=event_type,
                 event_id=event_id,
             )
+        # Notify SSE subscribers when a user message arrives so the
+        # frontend can display it immediately without polling.
+        if role == "user" and self._subscribers:
+            await self.emit("user_message", {"content": content})
 
 
 def _adapter_for(
@@ -293,6 +322,14 @@ async def _drain_queue(
                     steps=result.steps_taken,
                     pending_tool_calls=result.pending_tool_calls,
                 )
+                await thread.emit(
+                    "error",
+                    {
+                        "message": "Processing was interrupted \u2014 the agent hit its step limit.",
+                    },
+                )
+                await thread.emit("status", {"state": "idle"})
+                await thread.emit("done", {})
                 if out:
                     await out.send(
                         thread.id,
@@ -300,6 +337,14 @@ async def _drain_queue(
                     )
             elif result.status == RunStatus.ERROR:
                 logger.error("agent_error", thread_id=thread.id, content=result.content)
+                await thread.emit(
+                    "error",
+                    {
+                        "message": "Something went wrong processing your request.",
+                    },
+                )
+                await thread.emit("status", {"state": "idle"})
+                await thread.emit("done", {})
                 if out:
                     await out.send(
                         thread.id,
@@ -313,12 +358,28 @@ async def _drain_queue(
                     thread_id=thread.id,
                     pending=len(result.pending_tool_calls),
                 )
+                await thread.emit(
+                    "approval_required",
+                    {
+                        "message": result.content,
+                        "pending_count": len(result.pending_tool_calls),
+                    },
+                )
+                await thread.emit("status", {"state": "idle"})
                 if out:
                     await out.send(thread.id, result.content)
         except Exception:
             logger.exception(
                 "event_processing_failed", thread_id=thread.id, event_id=event.id
             )
+            await thread.emit(
+                "error",
+                {
+                    "message": "Something went wrong processing your request.",
+                },
+            )
+            await thread.emit("status", {"state": "idle"})
+            await thread.emit("done", {})
             if out:
                 await out.send(
                     thread.id,

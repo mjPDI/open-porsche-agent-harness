@@ -27,7 +27,7 @@ export function useThread(id: string | undefined) {
     queryKey: ["threads", id],
     queryFn: () => api.getThread(id!),
     enabled: !!id,
-    refetchInterval: 3_000,
+    refetchInterval: false,
   });
 }
 
@@ -36,7 +36,7 @@ export function useHistory(threadId: string | undefined) {
     queryKey: ["history", threadId],
     queryFn: () => api.getHistory(threadId!),
     enabled: !!threadId,
-    refetchInterval: 3_000,
+    refetchInterval: false,
   });
 }
 
@@ -62,13 +62,10 @@ export function useDeleteThread() {
 }
 
 export function useSendMessage(threadId: string) {
-  const qc = useQueryClient();
   return useMutation({
     mutationFn: (body: { content: string }) => api.sendMessage(threadId, body),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["threads", threadId] });
-      void qc.invalidateQueries({ queryKey: ["history", threadId] });
-    },
+    // No onSuccess invalidation — the SSE stream delivers the user
+    // message and assistant response in real-time.
   });
 }
 
@@ -183,10 +180,16 @@ export function useSetThreadServers(threadId: string) {
 
 // ── Context ────────────────────────────────────────────────────────────────
 
-export function useContextItems(kind?: string) {
+export function useContextItems(
+  filters?: {
+    kind?: string;
+    group_id?: string | null;
+  } | null,
+) {
   return useQuery({
-    queryKey: ["context-items", kind],
-    queryFn: () => api.getContextItems(kind),
+    queryKey: ["context-items", filters],
+    queryFn: () => api.getContextItems(filters ?? undefined),
+    enabled: filters !== null,
     select: (data) => data.items,
   });
 }
@@ -207,9 +210,11 @@ export function useCreateContextItem() {
       label: string;
       content: string;
       source?: string;
+      group_id?: string;
     }) => api.createContextItem(body),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["context-items"] });
+      void qc.invalidateQueries({ queryKey: ["context-groups"] });
     },
   });
 }
@@ -243,6 +248,96 @@ export function useSetThreadContext(threadId: string) {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["thread-context", threadId] });
       void qc.invalidateQueries({ queryKey: ["threads", threadId] });
+    },
+  });
+}
+
+// ── Context Groups ────────────────────────────────────────────────────────
+
+export function useContextGroups() {
+  return useQuery({
+    queryKey: ["context-groups"],
+    queryFn: api.getContextGroups,
+    select: (data) => data.groups,
+  });
+}
+
+export function useContextGroup(id: string | undefined) {
+  return useQuery({
+    queryKey: ["context-groups", id],
+    queryFn: () => api.getContextGroup(id!),
+    enabled: !!id,
+  });
+}
+
+export function useCreateContextGroup() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { name: string; description?: string }) =>
+      api.createContextGroup(body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["context-groups"] });
+    },
+  });
+}
+
+export function useUpdateContextGroup(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { name?: string; description?: string }) =>
+      api.updateContextGroup(id, body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["context-groups"] });
+      void qc.invalidateQueries({ queryKey: ["context-groups", id] });
+    },
+  });
+}
+
+export function useDeleteContextGroup() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.deleteContextGroup(id),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["context-groups"] });
+      void qc.invalidateQueries({ queryKey: ["context-items"] });
+    },
+  });
+}
+
+// ── Context Search ────────────────────────────────────────────────────────
+
+export function useContextSearch(params: {
+  q: string;
+  kind?: string;
+  group_id?: string;
+  after?: string;
+  before?: string;
+  limit?: number;
+}) {
+  return useQuery({
+    queryKey: ["context-search", params],
+    queryFn: () => api.searchContext(params),
+    enabled: params.q.length > 0,
+  });
+}
+
+// ── Context Item Update ───────────────────────────────────────────────────
+
+export function useUpdateContextItem() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      id,
+      ...body
+    }: {
+      id: string;
+      label?: string;
+      group_id?: string | null;
+    }) => api.updateContextItem(id, body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["context-items"] });
+      void qc.invalidateQueries({ queryKey: ["context-groups"] });
+      void qc.invalidateQueries({ queryKey: ["context-search"] });
     },
   });
 }

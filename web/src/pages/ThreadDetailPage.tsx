@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { useParams } from "react-router-dom";
 import {
   PHeading,
@@ -17,6 +18,9 @@ import {
   useActivateSkill,
   useDeactivateSkill,
 } from "../api/hooks";
+import { useThreadStream } from "../api/useThreadStream";
+import type { DisplayMessage } from "../api/types";
+import type { ThreadMessage } from "../api/types";
 import ChatHistory from "../components/ChatHistory";
 import MessageInput from "../components/MessageInput";
 import WorkflowPanel from "../components/WorkflowPanel";
@@ -25,10 +29,25 @@ import ThreadServersPanel from "../components/ThreadServersPanel";
 import SkillActivator from "../components/SkillActivator";
 import "./ThreadDetailPage.css";
 
+/** Convert a backend ThreadMessage to a DisplayMessage for rendering. */
+function toDisplayMessage(
+  msg: ThreadMessage,
+  index: number,
+): DisplayMessage | null {
+  const role = msg.role;
+  if (role !== "user" && role !== "assistant") return null;
+  return {
+    id: `hist_${index}_${msg.timestamp ?? index}`,
+    role: role as "user" | "assistant",
+    content: msg.content,
+    isStreaming: false,
+  };
+}
+
 export default function ThreadDetailPage() {
   const { id } = useParams<{ id: string }>();
   const { data: thread, isLoading, error } = useThread(id);
-  const { data: messages } = useHistory(id);
+  const { data: historyData } = useHistory(id);
   const { data: workflow } = useWorkflow(id);
   const sendMessage = useSendMessage(id ?? "");
   const submitGate = useSubmitGate(id ?? "");
@@ -36,6 +55,26 @@ export default function ThreadDetailPage() {
   const setServers = useSetThreadServers(id ?? "");
   const activateSkill = useActivateSkill(id ?? "");
   const deactivateSkill = useDeactivateSkill(id ?? "");
+
+  // SSE stream hook
+  const { messages, status, activeTools, seedMessages } = useThreadStream(id);
+
+  // Seed stream messages from initial history fetch (one-time)
+  const seeded = useRef(false);
+  useEffect(() => {
+    if (historyData && !seeded.current) {
+      const displayMessages = historyData
+        .map(toDisplayMessage)
+        .filter((m): m is DisplayMessage => m !== null);
+      seedMessages(displayMessages);
+      seeded.current = true;
+    }
+  }, [historyData, seedMessages]);
+
+  // Reset seed flag when thread changes
+  useEffect(() => {
+    seeded.current = false;
+  }, [id]);
 
   if (isLoading) {
     return (
@@ -86,7 +125,11 @@ export default function ThreadDetailPage() {
           </div>
         </div>
         <PDivider />
-        <ChatHistory messages={messages ?? []} />
+        <ChatHistory
+          messages={messages}
+          status={status}
+          activeTools={activeTools}
+        />
         <MessageInput
           onSend={(content) => sendMessage.mutate({ content })}
           disabled={sendMessage.isPending}

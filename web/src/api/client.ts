@@ -13,6 +13,9 @@ import type {
   ContextItem,
   ContextItemSummary,
   ThreadContextResponse,
+  ContextGroupSummary,
+  ContextGroupDetail,
+  SearchResponse,
 } from "./types";
 
 function apiBase(path: string): string {
@@ -163,11 +166,23 @@ export function setThreadServers(
 
 // ── Context ────────────────────────────────────────────────────────────────
 
-export function getContextItems(
-  kind?: string,
-): Promise<{ items: ContextItemSummary[] }> {
-  const params = kind ? `?kind=${encodeURIComponent(kind)}` : "";
-  return request<{ items: ContextItemSummary[] }>(`/context${params}`);
+export function getContextItems(filters?: {
+  kind?: string;
+  group_id?: string | null;
+}): Promise<{ items: ContextItemSummary[] }> {
+  const params = new URLSearchParams();
+  if (filters?.kind) params.set("kind", filters.kind);
+  if (filters?.group_id !== undefined) {
+    // null means "ungrouped items only" — backend expects the literal string "null"
+    params.set(
+      "group_id",
+      filters.group_id === null ? "__none__" : filters.group_id,
+    );
+  }
+  const qs = params.toString();
+  return request<{ items: ContextItemSummary[] }>(
+    `/context${qs ? `?${qs}` : ""}`,
+  );
 }
 
 export function getContextItem(id: string): Promise<ContextItem> {
@@ -179,6 +194,7 @@ export function createContextItem(body: {
   label: string;
   content: string;
   source?: string;
+  group_id?: string;
 }): Promise<ContextItem> {
   return request<ContextItem>("/context", {
     method: "POST",
@@ -209,4 +225,70 @@ export function setThreadContext(
       body: JSON.stringify({ context_ids: contextIds }),
     },
   );
+}
+
+// ── Context Groups ────────────────────────────────────────────────────────
+
+export function getContextGroups(): Promise<{ groups: ContextGroupSummary[] }> {
+  return request<{ groups: ContextGroupSummary[] }>("/context/groups");
+}
+
+export function getContextGroup(id: string): Promise<ContextGroupDetail> {
+  return request<ContextGroupDetail>(`/context/groups/${id}`);
+}
+
+export function createContextGroup(body: {
+  name: string;
+  description?: string;
+}): Promise<ContextGroupDetail> {
+  return request<ContextGroupDetail>("/context/groups", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function updateContextGroup(
+  id: string,
+  body: { name?: string; description?: string },
+): Promise<ContextGroupDetail> {
+  return request<ContextGroupDetail>(`/context/groups/${id}`, {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
+}
+
+export function deleteContextGroup(id: string): Promise<void> {
+  return request<void>(`/context/groups/${id}`, { method: "DELETE" });
+}
+
+// ── Context Search ────────────────────────────────────────────────────────
+
+export function searchContext(params: {
+  q: string;
+  kind?: string;
+  group_id?: string;
+  after?: string;
+  before?: string;
+  limit?: number;
+}): Promise<SearchResponse> {
+  const qs = new URLSearchParams();
+  qs.set("q", params.q);
+  if (params.kind) qs.set("kind", params.kind);
+  if (params.group_id) qs.set("group_id", params.group_id);
+  if (params.after) qs.set("after", params.after);
+  if (params.before) qs.set("before", params.before);
+  if (params.limit) qs.set("limit", String(params.limit));
+  return request<SearchResponse>(`/context/search?${qs.toString()}`);
+}
+
+// ── Context Item Update ───────────────────────────────────────────────────
+
+export function updateContextItem(
+  id: string,
+  body: { label?: string; group_id?: string | null },
+): Promise<ContextItem> {
+  return request<ContextItem>(`/context/${id}`, {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
 }

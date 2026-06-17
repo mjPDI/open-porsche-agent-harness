@@ -115,6 +115,8 @@ export interface ContextItemSummary {
   kind: string;
   label: string;
   content_length: number;
+  group_id: string | null;
+  group_name: string | null;
   source: string | null;
   created_at: string;
 }
@@ -141,4 +143,56 @@ export interface ThreadContextItem {
 export interface ThreadContextResponse {
   thread_id: string;
   items: ThreadContextItem[];
+}
+
+// Context groups
+export interface ContextGroupSummary {
+  id: string | null;
+  name: string;
+  description: string | null;
+  item_count: number;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface ContextGroupDetail {
+  id: string;
+  name: string;
+  description: string | null;
+  items: ContextItemSummary[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GroupListResponse {
+  groups: ContextGroupSummary[];
+}
+
+// Display messages (SSE stream)
+export interface DisplayMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  isStreaming: boolean;
+}
+
+export interface ToolActivity {
+  id: string;
+  name: string;
+}
+
+// Context search
+export interface SearchResult {
+  id: string;
+  kind: string;
+  label: string;
+  group_name: string | null;
+  content_length: number;
+  snippet: string;
+  created_at: string;
+}
+
+export interface SearchResponse {
+  results: SearchResult[];
+  total: number;
 }

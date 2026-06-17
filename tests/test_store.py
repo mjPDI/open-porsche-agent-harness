@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 import pytest_asyncio
 
@@ -159,6 +161,52 @@ class TestMessages:
         await _make_thread(store)
         result = await store.get_history("t-1")
         assert result == []
+
+    async def test_tool_call_metadata_persisted(self, store: MessageStore) -> None:
+        """tool_calls and tool_call_id survive a round-trip through the store."""
+        await _make_thread(store)
+        tool_calls_json = json.dumps(
+            [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "search", "arguments": "{}"},
+                }
+            ]
+        )
+        await store.add_message(
+            "t-1",
+            role="assistant",
+            content="Let me search.",
+            tool_calls=tool_calls_json,
+        )
+        await store.add_message(
+            "t-1",
+            role="tool",
+            content="result here",
+            tool_call_id="call_1",
+        )
+
+        history = await store.get_history("t-1")
+        assert len(history) == 2
+        assert history[0]["tool_calls"] == json.loads(tool_calls_json)
+        assert history[1]["tool_call_id"] == "call_1"
+
+    async def test_legacy_tool_messages_without_tool_call_id_dropped(
+        self, store: MessageStore
+    ) -> None:
+        """Pre-migration tool messages (NULL tool_call_id) are silently dropped."""
+        await _make_thread(store)
+        await store.add_message("t-1", role="user", content="search for X")
+        await store.add_message("t-1", role="assistant", content="Sure, searching...")
+        # Simulate a legacy tool message written before the v3 migration
+        await store.add_message("t-1", role="tool", content="results here")
+        await store.add_message("t-1", role="assistant", content="Found it!")
+
+        history = await store.get_history("t-1")
+        roles = [m["role"] for m in history]
+        assert "tool" not in roles, "Legacy tool messages should be dropped"
+        assert len(history) == 3  # user, assistant, assistant
 
 
 # ---------------------------------------------------------------------------

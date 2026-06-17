@@ -4,6 +4,7 @@ import type {
   ThreadInfo,
   ThreadResponse,
   ThreadMessage,
+  DisplayMessage,
   WorkflowResponse,
   StageDetail,
   GateOption,
@@ -12,6 +13,9 @@ import type {
   SkillDetail,
   ContextItemSummary,
   ThreadContextItem,
+  ContextGroupSummary,
+  ContextGroupDetail,
+  SearchResult,
 } from "../api/types";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -72,6 +76,19 @@ export function mockMessage(overrides?: Partial<ThreadMessage>): ThreadMessage {
     role: "user",
     content: "Hello, can you help me?",
     timestamp: iso(-10),
+    ...overrides,
+  };
+}
+
+let _displayMsgCounter = 0;
+export function mockDisplayMessage(
+  overrides?: Partial<DisplayMessage>,
+): DisplayMessage {
+  return {
+    id: `mock_${++_displayMsgCounter}`,
+    role: "user",
+    content: "Hello, can you help me?",
+    isStreaming: false,
     ...overrides,
   };
 }
@@ -210,6 +227,8 @@ export function mockContextItemSummary(
     kind: "transcript",
     label: "Standup 2026-06-11",
     content_length: 2150,
+    group_id: null,
+    group_name: null,
     source: "manual",
     created_at: iso(-60),
     ...overrides,
@@ -243,6 +262,55 @@ export function mockSkillDetail(overrides?: Partial<SkillDetail>): SkillDetail {
       summarize: { description: "Generate summary from transcript" },
       publish: { description: "Publish to Confluence" },
     },
+    ...overrides,
+  };
+}
+
+// ── Context Groups ──────────────────────────────────────────────────────
+
+export function mockContextGroupSummary(
+  overrides?: Partial<ContextGroupSummary>,
+): ContextGroupSummary {
+  return {
+    id: "grp-001",
+    name: "Sprint 42 Standups",
+    description: "All standup transcripts for sprint 42",
+    item_count: 3,
+    created_at: iso(-120),
+    updated_at: iso(-30),
+    ...overrides,
+  };
+}
+
+export function mockContextGroupDetail(
+  overrides?: Partial<ContextGroupDetail>,
+): ContextGroupDetail {
+  return {
+    id: "grp-001",
+    name: "Sprint 42 Standups",
+    description: "All standup transcripts for sprint 42",
+    items: [
+      mockContextItemSummary({ id: "ctx-001", label: "Standup Mon" }),
+      mockContextItemSummary({ id: "ctx-002", label: "Standup Tue" }),
+      mockContextItemSummary({ id: "ctx-003", label: "Standup Wed" }),
+    ],
+    created_at: iso(-120),
+    updated_at: iso(-30),
+    ...overrides,
+  };
+}
+
+export function mockSearchResult(
+  overrides?: Partial<SearchResult>,
+): SearchResult {
+  return {
+    id: "ctx-001",
+    kind: "transcript",
+    label: "Standup 2026-06-11",
+    group_name: "Sprint 42 Standups",
+    content_length: 2150,
+    snippet: "Alice: worked on VPPA-42...",
+    created_at: iso(-60),
     ...overrides,
   };
 }

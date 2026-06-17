@@ -202,9 +202,18 @@ async def list_context_items(
     kind: str | None = None,
     group_id: str | None = None,
 ):
-    """List all context items, optionally filtered by kind and/or group."""
+    """List all context items, optionally filtered by kind and/or group.
+
+    Pass ``group_id=__none__`` to filter for ungrouped (Uncategorized) items only.
+    """
     store = request.app.state.store
-    items = await store.list_context_items(kind=kind, group_id=group_id)
+    kwargs: dict = {}
+    if kind is not None:
+        kwargs["kind"] = kind
+    if group_id is not None:
+        # Special sentinel: "__none__" means filter for items with no group
+        kwargs["group_id"] = None if group_id == "__none__" else group_id
+    items = await store.list_context_items(**kwargs)
     return ContextListResponse(items=[ContextItemSummary(**item) for item in items])
 
 

@@ -1,12 +1,17 @@
-import { NavLink } from 'react-router-dom';
-import { PHeading, PDivider, PIcon } from '@porsche-design-system/components-react';
-import './Sidebar.css';
+import { NavLink } from "react-router-dom";
+import {
+  PHeading,
+  PDivider,
+  PIcon,
+} from "@porsche-design-system/components-react";
+import "./Sidebar.css";
 
 const navItems = [
-  { to: '/', label: 'Dashboard', icon: 'home' as const },
-  { to: '/threads', label: 'Threads', icon: 'chat' as const },
-  { to: '/skills', label: 'Skills', icon: 'configurate' as const },
-  { to: '/mcp', label: 'MCP Inspector', icon: 'wrench' as const },
+  { to: "/", label: "Dashboard", icon: "home" as const },
+  { to: "/threads", label: "Threads", icon: "chat" as const },
+  { to: "/context", label: "Context", icon: "list" as const },
+  { to: "/skills", label: "Skills", icon: "configurate" as const },
+  { to: "/mcp", label: "MCP Inspector", icon: "wrench" as const },
 ];
 
 export default function Sidebar() {
@@ -23,9 +28,9 @@ export default function Sidebar() {
           <NavLink
             key={item.to}
             to={item.to}
-            end={item.to === '/'}
+            end={item.to === "/"}
             className={({ isActive }) =>
-              `sidebar-link${isActive ? ' sidebar-link--active' : ''}`
+              `sidebar-link${isActive ? " sidebar-link--active" : ""}`
             }
           >
             <PIcon name={item.icon} size="small" aria-hidden="true" />
