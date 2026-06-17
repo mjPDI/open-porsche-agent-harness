@@ -14,6 +14,7 @@ from src.agent_runloop import (
     RunResult,
     RunStatus,
     _execute_tool_call,
+    _merge_choices,
     run_event,
 )
 from src.events import CronResultEvent, ErrorEvent, MessageEvent
@@ -49,6 +50,7 @@ class FakeMessage:
 @dataclass
 class FakeChoice:
     message: FakeMessage
+    finish_reason: str = "stop"
 
 
 @dataclass
@@ -150,6 +152,126 @@ class TestRunEventWithTools:
         # History: user, assistant(tool_calls), tool, tool, assistant(text)
         tool_msgs = [m for m in thread.history if m["role"] == "tool"]
         assert len(tool_msgs) == 2
+
+
+class TestMultiChoiceMerge:
+    """copilot-api splits content and tool_calls across multiple choices.
+
+    The runloop must merge tool_calls from later choices into choices[0].
+    """
+
+    @patch("src.agent_runloop.litellm.acompletion", new_callable=AsyncMock)
+    async def test_tool_calls_in_second_choice_are_merged(
+        self, mock_llm, register_tool
+    ):
+        """When choices[0] has content but no tool_calls, and choices[1] has
+        tool_calls, the runloop should merge them and execute the tools."""
+        tc = FakeToolCall(
+            id="tc-merge",
+            function=FakeFunction(name="echo", arguments='{"msg": "merged"}'),
+        )
+        # Simulate copilot-api's multi-choice response:
+        # choices[0] = text content only, choices[1] = tool_calls only
+        split_response = FakeResponse(
+            choices=[
+                FakeChoice(
+                    message=FakeMessage(
+                        content="Let me search for that!", tool_calls=None
+                    )
+                ),
+                FakeChoice(message=FakeMessage(content=None, tool_calls=[tc])),
+            ]
+        )
+        mock_llm.side_effect = [
+            split_response,
+            make_text_response("Found the results!"),
+        ]
+
+        register_tool("echo", lambda msg: msg, description="echo", parameters={})
+
+        thread = FakeThread()
+        result = await run_event(thread, MessageEvent("search"))
+        assert result.status == RunStatus.COMPLETED
+        assert result.content == "Found the results!"
+        assert result.steps_taken == 2
+        # The tool was actually executed
+        tool_msgs = [m for m in thread.history if m["role"] == "tool"]
+        assert len(tool_msgs) == 1
+
+    @patch("src.agent_runloop.litellm.acompletion", new_callable=AsyncMock)
+    async def test_single_choice_unaffected(self, mock_llm):
+        """Normal single-choice responses still work as before."""
+        mock_llm.return_value = make_text_response("Normal reply")
+        thread = FakeThread()
+        result = await run_event(thread, MessageEvent("hello"))
+        assert result.status == RunStatus.COMPLETED
+        assert result.content == "Normal reply"
+        assert result.steps_taken == 1
+
+    @patch("src.agent_runloop.litellm.acompletion", new_callable=AsyncMock)
+    async def test_single_choice_with_tool_calls_unaffected(
+        self, mock_llm, register_tool
+    ):
+        """Standard single-choice tool call responses work as before."""
+        tc = FakeToolCall(
+            id="tc-std",
+            function=FakeFunction(name="echo", arguments='{"msg": "hi"}'),
+        )
+        mock_llm.side_effect = [
+            make_tool_response([tc]),
+            make_text_response("Done"),
+        ]
+        register_tool("echo", lambda msg: msg, description="echo", parameters={})
+
+        thread = FakeThread()
+        result = await run_event(thread, MessageEvent("test"))
+        assert result.status == RunStatus.COMPLETED
+        assert result.steps_taken == 2
+
+
+class TestMergeChoicesUnit:
+    """Direct unit tests for _merge_choices without running the full runloop."""
+
+    def test_noop_on_single_choice(self):
+        resp = FakeResponse(
+            choices=[FakeChoice(message=FakeMessage(content="hello", tool_calls=None))]
+        )
+        _merge_choices(resp)
+        assert resp.choices[0].message.tool_calls is None
+
+    def test_noop_when_first_choice_already_has_tool_calls(self):
+        tc = FakeToolCall(id="tc-1", function=FakeFunction(name="a", arguments="{}"))
+        resp = FakeResponse(
+            choices=[
+                FakeChoice(message=FakeMessage(content="hi", tool_calls=[tc])),
+                FakeChoice(message=FakeMessage(content=None, tool_calls=None)),
+            ]
+        )
+        _merge_choices(resp)
+        assert resp.choices[0].message.tool_calls == [tc]
+
+    def test_merges_tool_calls_from_second_choice(self):
+        tc = FakeToolCall(id="tc-2", function=FakeFunction(name="b", arguments="{}"))
+        resp = FakeResponse(
+            choices=[
+                FakeChoice(message=FakeMessage(content="thinking...", tool_calls=None)),
+                FakeChoice(message=FakeMessage(content=None, tool_calls=[tc])),
+            ]
+        )
+        _merge_choices(resp)
+        assert resp.choices[0].message.tool_calls == [tc]
+
+    def test_merges_from_third_choice_if_second_has_none(self):
+        tc = FakeToolCall(id="tc-3", function=FakeFunction(name="c", arguments="{}"))
+        resp = FakeResponse(
+            choices=[
+                FakeChoice(message=FakeMessage(content="text", tool_calls=None)),
+                FakeChoice(message=FakeMessage(content=None, tool_calls=None)),
+                FakeChoice(message=FakeMessage(content=None, tool_calls=[tc])),
+            ]
+        )
+        _merge_choices(resp)
+        assert resp.choices[0].message.tool_calls == [tc]
 
 
 class TestRunEventLimits:

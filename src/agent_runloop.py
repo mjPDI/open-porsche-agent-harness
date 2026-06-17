@@ -15,12 +15,15 @@ from enum import StrEnum, auto
 from typing import Any, cast
 
 import litellm
+import structlog
 from litellm import ModelResponse
 
 from .config import ApprovalConfig
 from .events import Event
 from .prompts import SYSTEM_PROMPTS, format_event_as_system_instruction
 from .tools import _tool_result, execute_system_tool_call, get_litellm_tools
+
+logger = structlog.get_logger()
 
 DEFAULT_MODEL = "claude-sonnet-4.6"
 
@@ -81,6 +84,45 @@ def _get_approval_level(tool_name: str, approval_config: ApprovalConfig | None) 
     if approval_config is None:
         return "none"
     return approval_config.actions.get(tool_name, approval_config.default)
+
+
+# ---------------------------------------------------------------------------
+# Response normalization
+# ---------------------------------------------------------------------------
+
+
+def _merge_choices(response: ModelResponse) -> None:
+    """Merge multi-choice responses into a single canonical choice.
+
+    Some API proxies (e.g. copilot-api) translate Anthropic responses into
+    multiple OpenAI ``choices`` — one for text content and another for
+    tool_calls.  The standard OpenAI and Anthropic APIs always return a
+    single choice with both fields together, so litellm only inspects
+    ``choices[0]``.
+
+    This function detects the split pattern and merges tool_calls from
+    later choices into the first, so the rest of the runloop doesn't
+    need to care about the upstream response shape.
+    """
+    if len(response.choices) <= 1:
+        return
+
+    first = response.choices[0]
+    if first.message.tool_calls:
+        return  # already has tool_calls, nothing to merge
+
+    for extra in response.choices[1:]:
+        if extra.message.tool_calls:
+            logger.info(
+                "merging_split_choices",
+                source_choice=response.choices.index(extra),
+                tool_call_count=len(extra.message.tool_calls),
+                tool_call_names=[tc.function.name for tc in extra.message.tool_calls],
+            )
+            first.message.tool_calls = extra.message.tool_calls
+            if hasattr(extra, "finish_reason"):
+                first.finish_reason = extra.finish_reason
+            break
 
 
 # ---------------------------------------------------------------------------
@@ -180,6 +222,13 @@ async def run_event(
     notify_actions: list[str] = []
 
     # --- Invocation loop ---
+    logger.info(
+        "runloop_start",
+        thread_id=thread.id,
+        event_id=event.id,
+        tool_count=len(tools) if tools else 0,
+        tool_names=[t["function"]["name"] for t in tools] if tools else [],
+    )
     for step in range(HARD_INVOCATION_LIMIT):
         # At the soft limit, nudge the agent to wrap up
         if step >= SOFT_INVOCATION_LIMIT and not soft_limit_injected:
@@ -202,9 +251,34 @@ async def run_event(
         if tools:
             kwargs["tools"] = tools
 
+        logger.info(
+            "runloop_llm_call",
+            thread_id=thread.id,
+            step=step,
+            message_count=len(messages),
+            has_tools=tools is not None,
+        )
         response = cast(ModelResponse, await litellm.acompletion(**kwargs))
+        _merge_choices(response)
         choice = response.choices[0]
         assistant_msg = choice.message
+
+        logger.info(
+            "runloop_llm_response",
+            thread_id=thread.id,
+            step=step,
+            finish_reason=getattr(choice, "finish_reason", None),
+            has_content=bool(assistant_msg.content),
+            content_preview=(assistant_msg.content or "")[:200],
+            has_tool_calls=bool(assistant_msg.tool_calls),
+            tool_call_count=len(assistant_msg.tool_calls)
+            if assistant_msg.tool_calls
+            else 0,
+            tool_call_names=[tc.function.name for tc in assistant_msg.tool_calls]
+            if assistant_msg.tool_calls
+            else [],
+            choices_count=len(response.choices),
+        )
 
         # Append the raw assistant message (may contain tool_calls)
         msg_dict: dict[str, Any] = {
@@ -237,6 +311,13 @@ async def run_event(
 
         # If no tool calls, the agent is done — return final response
         if not assistant_msg.tool_calls:
+            logger.info(
+                "runloop_completed",
+                thread_id=thread.id,
+                step=step,
+                reason="no_tool_calls",
+                content_preview=(assistant_msg.content or "")[:200],
+            )
             return RunResult(
                 status=RunStatus.COMPLETED,
                 content=assistant_msg.content or "",
@@ -298,6 +379,12 @@ async def run_event(
         # Execute all tool calls and append results to history.
         # Same split as assistant messages: in-memory gets the full dict
         # (including tool_call_id), SQLite gets only role + content.
+        logger.info(
+            "runloop_executing_tools",
+            thread_id=thread.id,
+            step=step,
+            tool_names=[tc.function.name for tc in assistant_msg.tool_calls],
+        )
         tool_results = await asyncio.gather(
             *[
                 _execute_tool_call(tc, mcp_registry, context=tool_context)
@@ -305,6 +392,13 @@ async def run_event(
             ]
         )
         for tool_msg in tool_results:
+            logger.info(
+                "runloop_tool_result",
+                thread_id=thread.id,
+                step=step,
+                tool_call_id=tool_msg.get("tool_call_id"),
+                result_preview=tool_msg.get("content", "")[:200],
+            )
             thread.history.append(tool_msg)
             if thread._store:
                 await thread._store.add_message(
