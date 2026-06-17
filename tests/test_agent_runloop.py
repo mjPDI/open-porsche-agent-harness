@@ -34,6 +34,7 @@ class FakeThread:
         content: str,
         event_type: str | None = None,
         event_id: str | None = None,
+        context_ids: list[str] | None = None,
     ) -> None:
         self.history.append({"role": role, "content": content})
 

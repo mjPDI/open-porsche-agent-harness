@@ -37,6 +37,7 @@ export interface ThreadMessage {
   timestamp?: string;
   tool_calls?: unknown[];
   tool_call_id?: string;
+  context?: { id: string; kind: string; label: string }[];
 }
 
 // Workflow
@@ -174,6 +175,7 @@ export interface DisplayMessage {
   role: "user" | "assistant";
   content: string;
   isStreaming: boolean;
+  context?: { id: string; kind: string; label: string }[];
 }
 
 export interface ToolActivity {

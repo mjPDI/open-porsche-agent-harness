@@ -80,7 +80,7 @@ describe("MessageInput", () => {
     await user.click(sendButton);
 
     await waitFor(() => {
-      expect(onSend).toHaveBeenCalledWith("Test message");
+      expect(onSend).toHaveBeenCalledWith("Test message", undefined);
     });
   });
 
@@ -93,7 +93,7 @@ describe("MessageInput", () => {
     await user.type(input, "Enter message{Enter}");
 
     await waitFor(() => {
-      expect(onSend).toHaveBeenCalledWith("Enter message");
+      expect(onSend).toHaveBeenCalledWith("Enter message", undefined);
     });
   });
 
@@ -131,5 +131,24 @@ describe("MessageInput", () => {
     buttons.forEach((button) => {
       expect(button).toBeDisabled();
     });
+  });
+
+  it("renders an attach context button", () => {
+    render(<MessageInput onSend={vi.fn()} isPending={false} />);
+
+    const attachButton = screen.getByRole("button", {
+      name: /attach context/i,
+    });
+    expect(attachButton).toBeInTheDocument();
+    expect(attachButton).not.toBeDisabled();
+  });
+
+  it("disables attach button while isPending is true", () => {
+    render(<MessageInput onSend={vi.fn()} isPending={true} />);
+
+    const attachButton = screen.getByRole("button", {
+      name: /attach context/i,
+    });
+    expect(attachButton).toBeDisabled();
   });
 });

@@ -133,6 +133,7 @@ class Thread:
         content: str,
         event_type: str | None = None,
         event_id: str | None = None,
+        context_ids: list[str] | None = None,
     ) -> None:
         """Append a simple {role, content} message to history and persist.
 
@@ -148,11 +149,27 @@ class Thread:
                 content=content,
                 event_type=event_type,
                 event_id=event_id,
+                context_ids=context_ids,
             )
         # Notify SSE subscribers when a user message arrives so the
         # frontend can display it immediately without polling.
         if role == "user" and self._subscribers:
-            await self.emit("user_message", {"content": content})
+            emit_data: dict = {"content": content}
+            if context_ids and self._store:
+                context_meta = []
+                for cid in context_ids:
+                    item = await self._store.get_context_item(cid)
+                    if item:
+                        context_meta.append(
+                            {
+                                "id": item["id"],
+                                "kind": item["kind"],
+                                "label": item["label"],
+                            }
+                        )
+                if context_meta:
+                    emit_data["context"] = context_meta
+            await self.emit("user_message", emit_data)
 
 
 def _adapter_for(
@@ -240,9 +257,14 @@ async def _drain_queue(
                 if prompt_result is not None:
                     system_prompt_override, pre_user_content = prompt_result
 
-            # Inject attached context items into the prompt
-            if store:
-                context_items = await store.get_thread_context(thread.id)
+            # Inject per-message context items into the prompt (ephemeral, not persisted as a message)
+            context_ids = event.data.get("context_ids") if event.data else None
+            if store and context_ids:
+                context_items = []
+                for cid in context_ids:
+                    item = await store.get_context_item(cid)
+                    if item:
+                        context_items.append(item)
                 if context_items:
                     context_block = "\n\n## Attached Context\n\n"
                     for ctx in context_items:

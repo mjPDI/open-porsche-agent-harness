@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS messages (
     content TEXT,
     event_type TEXT,
     event_id TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    context_ids TEXT DEFAULT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, id);
@@ -154,6 +155,15 @@ class MessageStore:
             except sqlite3.OperationalError:
                 pass  # column already exists
 
+        # v4: per-message context_ids (JSON array of context item IDs)
+        try:
+            await self._db.execute(
+                "ALTER TABLE messages ADD COLUMN context_ids TEXT DEFAULT NULL"
+            )
+            log.info("migration_applied", migration="add_messages_context_ids")
+        except sqlite3.OperationalError:
+            pass  # column already exists
+
     async def close(self) -> None:
         """Close the database connection."""
         if self._db is not None:
@@ -195,6 +205,7 @@ class MessageStore:
         event_id: str | None = None,
         tool_calls: str | None = None,
         tool_call_id: str | None = None,
+        context_ids: list[str] | None = None,
     ) -> None:
         """Append a message to a thread.
 
@@ -202,10 +213,11 @@ class MessageStore:
         """
         assert self._db is not None
         created_at = datetime.now(timezone.utc).isoformat()
+        ctx_json = json.dumps(context_ids) if context_ids else None
         await self._db.execute(
             "INSERT INTO messages (thread_id, role, content, event_type, event_id, "
-            "tool_calls, tool_call_id, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "tool_calls, tool_call_id, created_at, context_ids) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 thread_id,
                 role,
@@ -215,6 +227,7 @@ class MessageStore:
                 tool_calls,
                 tool_call_id,
                 created_at,
+                ctx_json,
             ),
         )
         await self._db.commit()
@@ -226,13 +239,17 @@ class MessageStore:
         tool messages when present, so reloaded threads produce valid LLM
         history.
 
+        When a message has ``context_ids``, the resolved context metadata
+        (id, kind, label) is returned under a ``context`` key for UI
+        annotations.
+
         Legacy rows written before the v3 migration have NULL tool metadata.
         Tool-role messages without a ``tool_call_id`` are invalid for the
         LLM API and are silently dropped to avoid 400/500 errors.
         """
         assert self._db is not None
         cursor = await self._db.execute(
-            "SELECT role, content, tool_calls, tool_call_id "
+            "SELECT role, content, tool_calls, tool_call_id, context_ids "
             "FROM messages WHERE thread_id = ? ORDER BY id",
             (thread_id,),
         )
@@ -249,6 +266,24 @@ class MessageStore:
                 msg["tool_calls"] = json.loads(row["tool_calls"])
             if row["tool_call_id"]:
                 msg["tool_call_id"] = row["tool_call_id"]
+            if row["context_ids"]:
+                try:
+                    ids = json.loads(row["context_ids"])
+                    context_meta = []
+                    for cid in ids:
+                        item = await self.get_context_item(cid)
+                        if item:
+                            context_meta.append(
+                                {
+                                    "id": item["id"],
+                                    "kind": item["kind"],
+                                    "label": item["label"],
+                                }
+                            )
+                    if context_meta:
+                        msg["context"] = context_meta
+                except (json.JSONDecodeError, TypeError):
+                    pass
             history.append(msg)
         return history
 

@@ -43,6 +43,7 @@ class MessageBody(BaseModel):
     """Free-text message from a human or external caller."""
 
     content: str
+    context_ids: list[str] | None = None
 
 
 class CreateThreadBody(BaseModel):
@@ -194,7 +195,7 @@ async def create_thread_with_message(body: CreateThreadBody, request: Request):
 async def send_message(thread_id: str, body: MessageBody, request: Request):
     """Send a message to an existing thread."""
     manager = request.app.state.thread_manager
-    event = MessageEvent(body.content)
+    event = MessageEvent(body.content, context_ids=body.context_ids)
     try:
         await manager.push_event(
             event, thread_id=thread_id, channel_type=ChannelType.HTTP_API

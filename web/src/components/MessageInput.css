@@ -1,17 +1,108 @@
 .message-input {
-  display: flex;
-  gap: 12px;
-  align-items: flex-end;
-  padding: 12px 16px;
-  border-top: 1px solid #e0e0e0;
+    display: flex;
+    gap: 12px;
+    align-items: flex-end;
+    padding: 12px 16px;
+    border-top: 1px solid #e0e0e0;
 }
 
 @media (prefers-color-scheme: dark) {
-  .message-input {
-    border-top-color: #333;
-  }
+    .message-input {
+        border-top-color: #333;
+    }
 }
 
 .message-input-field {
-  flex: 1;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+/* Context pills row */
+.message-input-context {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.message-input-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 4px;
+    background: rgba(0, 99, 185, 0.08);
+    font-size: 12px;
+    line-height: 1.4;
+}
+
+.message-input-pill-icon {
+    font-size: 12px;
+}
+
+.message-input-pill-label {
+    font-weight: 500;
+    max-width: 150px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.message-input-pill-remove {
+    background: none;
+    border: none;
+    cursor: pointer;
+    padding: 0 2px;
+    font-size: 14px;
+    line-height: 1;
+    color: #888;
+    border-radius: 2px;
+}
+
+.message-input-pill-remove:hover {
+    color: #e53935;
+    background: rgba(0, 0, 0, 0.06);
+}
+
+/* Actions column */
+.message-input-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    align-items: center;
+}
+
+.message-input-attach {
+    background: none;
+    border: 1px solid #ddd;
+    border-radius: 6px;
+    cursor: pointer;
+    padding: 6px 8px;
+    font-size: 16px;
+    line-height: 1;
+    transition:
+        background 0.1s,
+        border-color 0.1s;
+}
+
+.message-input-attach:hover {
+    background: rgba(0, 0, 0, 0.04);
+    border-color: #999;
+}
+
+@media (prefers-color-scheme: dark) {
+    .message-input-pill {
+        background: rgba(0, 99, 185, 0.18);
+    }
+    .message-input-pill-remove:hover {
+        background: rgba(255, 255, 255, 0.08);
+    }
+    .message-input-attach {
+        border-color: #555;
+    }
+    .message-input-attach:hover {
+        background: rgba(255, 255, 255, 0.06);
+        border-color: #777;
+    }
 }

@@ -63,7 +63,8 @@ export function useDeleteThread() {
 
 export function useSendMessage(threadId: string) {
   return useMutation({
-    mutationFn: (body: { content: string }) => api.sendMessage(threadId, body),
+    mutationFn: (body: { content: string; context_ids?: string[] }) =>
+      api.sendMessage(threadId, body),
     // No onSuccess invalidation — the SSE stream delivers the user
     // message and assistant response in real-time.
   });

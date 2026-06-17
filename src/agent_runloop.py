@@ -294,11 +294,17 @@ async def run_event(
     system_prompt = f"Current date: {today} (UTC)\n\n{base_prompt}"
     user_content = format_event_as_system_instruction(event)
 
-    # Append the incoming event to thread history
-    if pre_user_content:
-        await thread.add_message("user", pre_user_content)
+    # pre_user_content is injected ephemerally — not persisted or emitted to SSE
+    ephemeral_prefix = pre_user_content
+
+    # The actual user message IS persisted and carries context_ids metadata
+    context_ids = event.data.get("context_ids") if event.data else None
     await thread.add_message(
-        "user", user_content, event_type=event.type.value, event_id=event.id
+        "user",
+        user_content,
+        event_type=event.type.value,
+        event_id=event.id,
+        context_ids=context_ids,
     )
 
     # Build merged tool list: static tools + MCP tools for this thread
@@ -337,6 +343,9 @@ async def run_event(
             {"role": "system", "content": system_prompt},
             *thread.history,
         ]
+        # Inject ephemeral pre_user_content before the last user message in the LLM call
+        if ephemeral_prefix:
+            messages.insert(-1, {"role": "user", "content": ephemeral_prefix})
 
         kwargs: dict[str, Any] = {"model": model, "messages": messages}
         if api_base:

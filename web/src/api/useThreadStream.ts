@@ -7,6 +7,7 @@ export interface DisplayMessage {
   role: "user" | "assistant";
   content: string;
   isStreaming: boolean;
+  context?: { id: string; kind: string; label: string }[];
 }
 
 export interface ToolActivity {
@@ -154,7 +155,10 @@ export function useThreadStream(
     // ── user_message ──
     es.addEventListener("user_message", (e: MessageEvent) => {
       try {
-        const data = JSON.parse(e.data) as { content: string };
+        const data = JSON.parse(e.data) as {
+          content: string;
+          context?: { id: string; kind: string; label: string }[];
+        };
         setMessages((prev) => [
           ...prev,
           {
@@ -162,6 +166,7 @@ export function useThreadStream(
             role: "user" as const,
             content: data.content,
             isStreaming: false,
+            context: data.context,
           },
         ]);
       } catch {

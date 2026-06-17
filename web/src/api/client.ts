@@ -82,7 +82,7 @@ export function deleteThread(id: string): Promise<ThreadResponse> {
 
 export function sendMessage(
   threadId: string,
-  body: { content: string },
+  body: { content: string; context_ids?: string[] },
 ): Promise<ThreadResponse> {
   return request<ThreadResponse>(`/threads/${threadId}/message`, {
     method: "POST",

@@ -24,7 +24,7 @@ import type { ThreadMessage } from "../api/types";
 import ChatHistory from "../components/ChatHistory";
 import MessageInput from "../components/MessageInput";
 import WorkflowPanel from "../components/WorkflowPanel";
-import ContextPanel from "../components/ContextPanel";
+
 import ThreadServersPanel from "../components/ThreadServersPanel";
 import SkillActivator from "../components/SkillActivator";
 import "./ThreadDetailPage.css";
@@ -41,6 +41,7 @@ function toDisplayMessage(
     role: role as "user" | "assistant",
     content: msg.content,
     isStreaming: false,
+    context: msg.context,
   };
 }
 
@@ -131,7 +132,12 @@ export default function ThreadDetailPage() {
           activeTools={activeTools}
         />
         <MessageInput
-          onSend={(content) => sendMessage.mutate({ content })}
+          onSend={(content, contextIds) =>
+            sendMessage.mutate({
+              content,
+              context_ids: contextIds,
+            })
+          }
           disabled={sendMessage.isPending}
         />
       </div>
@@ -144,7 +150,7 @@ export default function ThreadDetailPage() {
           isActivating={activateSkill.isPending}
           isDeactivating={deactivateSkill.isPending}
         />
-        <ContextPanel threadId={id!} />
+
         {hasWorkflow && (
           <WorkflowPanel
             workflow={workflow}

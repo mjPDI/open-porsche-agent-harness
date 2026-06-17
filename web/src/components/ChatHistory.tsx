@@ -9,6 +9,14 @@ interface ChatHistoryProps {
   activeTools: ToolActivity[];
 }
 
+const KIND_ICONS: Record<string, string> = {
+  transcript: "\u{1F4C4}",
+  jira_ticket: "\u{1F3AB}",
+  confluence_page: "\u{1F4D6}",
+  text: "\u{1F4DD}",
+  skill_output: "\u{2699}\uFE0F",
+};
+
 function roleLabel(role: string): string {
   switch (role) {
     case "user":
@@ -45,19 +53,36 @@ export default function ChatHistory({
   return (
     <div className="chat-history">
       {messages.map((msg) => (
-        <div key={msg.id} className={`chat-message chat-message--${msg.role}`}>
-          <div className="chat-message-header">
-            <span className="chat-role">{roleLabel(msg.role)}</span>
-          </div>
-          <div className="chat-message-body">
-            {msg.role === "assistant" ? (
-              <Markdown className="chat-message-content">
-                {msg.content}
-              </Markdown>
-            ) : (
-              <p className="chat-message-content">{msg.content}</p>
-            )}
-            {msg.isStreaming && <span className="streaming-cursor" />}
+        <div key={msg.id} className="chat-message-wrapper">
+          {/* Context annotation — shown above user messages that had context */}
+          {msg.role === "user" && msg.context && msg.context.length > 0 && (
+            <div className="chat-context-annotation">
+              <span className="chat-context-icon">📎</span>
+              {msg.context.map((ctx) => (
+                <span key={ctx.id} className="chat-context-tag">
+                  <span className="chat-context-tag-icon">
+                    {KIND_ICONS[ctx.kind] ?? "\uD83D\uDCCE"}
+                  </span>
+                  {ctx.label}
+                </span>
+              ))}
+            </div>
+          )}
+          {/* The actual message bubble */}
+          <div className={`chat-message chat-message--${msg.role}`}>
+            <div className="chat-message-header">
+              <span className="chat-role">{roleLabel(msg.role)}</span>
+            </div>
+            <div className="chat-message-body">
+              {msg.role === "assistant" ? (
+                <Markdown className="chat-message-content">
+                  {msg.content}
+                </Markdown>
+              ) : (
+                <p className="chat-message-content">{msg.content}</p>
+              )}
+              {msg.isStreaming && <span className="streaming-cursor" />}
+            </div>
           </div>
         </div>
       ))}

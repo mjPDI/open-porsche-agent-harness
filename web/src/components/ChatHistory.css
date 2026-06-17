@@ -200,3 +200,60 @@
         transform: rotate(360deg);
     }
 }
+
+/* ── Message wrapper (groups annotation + bubble) ─────────────────────── */
+
+.chat-message-wrapper {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+/* User messages and their annotations align right */
+.chat-message-wrapper:has(.chat-message--user) {
+    align-items: flex-end;
+}
+
+/* Assistant messages align left */
+.chat-message-wrapper:has(.chat-message--assistant) {
+    align-items: flex-start;
+}
+
+/* ── Context annotation ───────────────────────────────────────────────── */
+
+.chat-context-annotation {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding: 0 4px;
+    max-width: 85%;
+}
+
+.chat-context-icon {
+    font-size: 12px;
+    opacity: 0.6;
+}
+
+.chat-context-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 11px;
+    color: #666;
+    background: rgba(0, 0, 0, 0.04);
+    padding: 1px 8px;
+    border-radius: 3px;
+    line-height: 1.5;
+}
+
+.chat-context-tag-icon {
+    font-size: 11px;
+}
+
+@media (prefers-color-scheme: dark) {
+    .chat-context-tag {
+        color: #999;
+        background: rgba(255, 255, 255, 0.06);
+    }
+}

@@ -34,9 +34,12 @@ class Event:
 # Convenience constructors
 
 
-def MessageEvent(content: str) -> Event:
+def MessageEvent(content: str, context_ids: list[str] | None = None) -> Event:
     """Wrap a plain user message as an Event."""
-    return Event(type=EventType.MESSAGE, data={"content": content})
+    data: dict[str, Any] = {"content": content}
+    if context_ids:
+        data["context_ids"] = context_ids
+    return Event(type=EventType.MESSAGE, data=data)
 
 
 def CronResultEvent(job_name: str, status: str, output: str) -> Event:
