@@ -1,0 +1,102 @@
+.workflow-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  height: 100%;
+  overflow-y: auto;
+}
+
+.workflow-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.workflow-stages {
+  display: flex;
+  flex-direction: column;
+}
+
+.workflow-stage {
+  display: flex;
+  gap: 12px;
+  padding: 4px 0;
+}
+
+.workflow-stage--current {
+  background: rgba(0, 99, 185, 0.04);
+  border-radius: 8px;
+  padding: 8px;
+  margin: -4px -8px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .workflow-stage--current {
+    background: rgba(0, 99, 185, 0.1);
+  }
+}
+
+.workflow-stage-indicator {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 6px;
+}
+
+.workflow-stage-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.workflow-stage-dot--pending {
+  background: #ccc;
+}
+
+.workflow-stage-dot--running {
+  background: #0063b9;
+  box-shadow: 0 0 0 3px rgba(0, 99, 185, 0.25);
+}
+
+.workflow-stage-dot--at_gate {
+  background: #ff9900;
+  box-shadow: 0 0 0 3px rgba(255, 153, 0, 0.25);
+}
+
+.workflow-stage-dot--completed {
+  background: #01852f;
+}
+
+.workflow-stage-line {
+  width: 2px;
+  flex: 1;
+  min-height: 20px;
+  background: #e0e0e0;
+  margin-top: 4px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .workflow-stage-line {
+    background: #444;
+  }
+}
+
+.workflow-stage-content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 12px;
+}
+
+.workflow-stage-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.workflow-stage-gate {
+  margin-top: 8px;
+}

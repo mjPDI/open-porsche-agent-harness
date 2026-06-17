@@ -102,12 +102,38 @@ class Thread:
     #: thread is first registered with a ``ThreadManager``.
     _task: asyncio.Task | None = field(default=None, repr=False)
 
+    #: Connected SSE subscribers. Each gets a bounded queue of events.
+    _subscribers: list[asyncio.Queue] = field(default_factory=list)
+
+    def subscribe(self) -> asyncio.Queue:
+        """Create a new subscriber queue and register it. Returns the queue for the SSE endpoint to consume."""
+        q: asyncio.Queue = asyncio.Queue(maxsize=256)
+        self._subscribers.append(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue) -> None:
+        """Remove a subscriber queue. Safe to call if already removed."""
+        try:
+            self._subscribers.remove(q)
+        except ValueError:
+            pass
+
+    async def emit(self, event_type: str, data: Any = None) -> None:
+        """Push an event to all subscribers. Drops the event for any subscriber whose queue is full (backpressure)."""
+        event = {"type": event_type, "data": data}
+        for q in self._subscribers:
+            try:
+                q.put_nowait(event)
+            except asyncio.QueueFull:
+                pass  # slow client — they'll need to reconnect
+
     async def add_message(
         self,
         role: str,
         content: str,
         event_type: str | None = None,
         event_id: str | None = None,
+        context_ids: list[str] | None = None,
     ) -> None:
         """Append a simple {role, content} message to history and persist.
 
@@ -123,7 +149,27 @@ class Thread:
                 content=content,
                 event_type=event_type,
                 event_id=event_id,
+                context_ids=context_ids,
             )
+        # Notify SSE subscribers when a user message arrives so the
+        # frontend can display it immediately without polling.
+        if role == "user" and self._subscribers:
+            emit_data: dict = {"content": content}
+            if context_ids and self._store:
+                context_meta = []
+                for cid in context_ids:
+                    item = await self._store.get_context_item(cid)
+                    if item:
+                        context_meta.append(
+                            {
+                                "id": item["id"],
+                                "kind": item["kind"],
+                                "label": item["label"],
+                            }
+                        )
+                if context_meta:
+                    emit_data["context"] = context_meta
+            await self.emit("user_message", emit_data)
 
 
 def _adapter_for(
@@ -142,6 +188,8 @@ async def _drain_queue(
     approval_config: ApprovalConfig | None = None,
     api_base: str | None = None,
     mcp_registry: Any = None,
+    skill_loader: Any = None,
+    store: Any = None,
 ) -> None:
     """Background task that processes events sequentially for a thread.
 
@@ -185,6 +233,7 @@ async def _drain_queue(
                 approval_config,
                 api_base,
                 mcp_registry=mcp_registry,
+                store=store,
             )
             thread._queue.task_done()
             continue
@@ -198,6 +247,33 @@ async def _drain_queue(
             event_type=event.type,
         )
         try:
+            # Check if a skill is active and build skill-aware prompts
+            system_prompt_override = None
+            pre_user_content = None
+            if skill_loader:
+                from .skills import build_skill_prompt, get_workflow_state
+
+                prompt_result = build_skill_prompt(thread, skill_loader)
+                if prompt_result is not None:
+                    system_prompt_override, pre_user_content = prompt_result
+
+            # Inject per-message context items into the prompt (ephemeral, not persisted as a message)
+            context_ids = event.data.get("context_ids") if event.data else None
+            if store and context_ids:
+                context_items = []
+                for cid in context_ids:
+                    item = await store.get_context_item(cid)
+                    if item:
+                        context_items.append(item)
+                if context_items:
+                    context_block = "\n\n## Attached Context\n\n"
+                    for ctx in context_items:
+                        context_block += f"### {ctx['label']} ({ctx['kind']})\n\n{ctx['content']}\n\n---\n\n"
+                    if pre_user_content:
+                        pre_user_content = context_block + pre_user_content
+                    else:
+                        pre_user_content = context_block
+
             result = await run_event(
                 thread,
                 event,
@@ -205,8 +281,46 @@ async def _drain_queue(
                 api_base=api_base,
                 approval_config=approval_config,
                 mcp_registry=mcp_registry,
+                system_prompt_override=system_prompt_override,
+                pre_user_content=pre_user_content,
+                store=store,  # enables built-in tools to access context store
             )
             if result.status == RunStatus.COMPLETED:
+                # If a skill is active, update stage history with the result
+                if skill_loader:
+                    from .skills import (
+                        _now_iso,
+                        _persist_metadata,
+                        _truncate,
+                        get_workflow_state,
+                    )
+
+                    wf_state = get_workflow_state(thread)
+                    if wf_state and wf_state.stage_history:
+                        # Mark the current stage entry as at_gate or completed
+                        current_entry = wf_state.stage_history[-1]
+                        if current_entry.status == "running":
+                            # Check if the current stage has a gate
+                            skill_def = skill_loader.get_skill(wf_state.skill)
+                            has_gate = False
+                            if skill_def and skill_def.stages_config:
+                                stages = skill_def.stages_config.get("stages", {})
+                                stage_def = stages.get(wf_state.stage, {})
+                                gate = stage_def.get("gate", [])
+                                has_gate = bool(gate)
+
+                            current_entry.summary = _truncate(result.content)
+                            if has_gate:
+                                current_entry.status = "at_gate"
+                            else:
+                                current_entry.status = "completed"
+                                current_entry.completed_at = _now_iso()
+                            # Persist updated state
+                            from .skills import set_workflow_state
+
+                            set_workflow_state(thread, wf_state)
+                            await _persist_metadata(thread)
+
                 logger.info(
                     "event_completed",
                     thread_id=thread.id,
@@ -230,6 +344,14 @@ async def _drain_queue(
                     steps=result.steps_taken,
                     pending_tool_calls=result.pending_tool_calls,
                 )
+                await thread.emit(
+                    "error",
+                    {
+                        "message": "Processing was interrupted \u2014 the agent hit its step limit.",
+                    },
+                )
+                await thread.emit("status", {"state": "idle"})
+                await thread.emit("done", {})
                 if out:
                     await out.send(
                         thread.id,
@@ -237,6 +359,14 @@ async def _drain_queue(
                     )
             elif result.status == RunStatus.ERROR:
                 logger.error("agent_error", thread_id=thread.id, content=result.content)
+                await thread.emit(
+                    "error",
+                    {
+                        "message": "Something went wrong processing your request.",
+                    },
+                )
+                await thread.emit("status", {"state": "idle"})
+                await thread.emit("done", {})
                 if out:
                     await out.send(
                         thread.id,
@@ -250,12 +380,28 @@ async def _drain_queue(
                     thread_id=thread.id,
                     pending=len(result.pending_tool_calls),
                 )
+                await thread.emit(
+                    "approval_required",
+                    {
+                        "message": result.content,
+                        "pending_count": len(result.pending_tool_calls),
+                    },
+                )
+                await thread.emit("status", {"state": "idle"})
                 if out:
                     await out.send(thread.id, result.content)
         except Exception:
             logger.exception(
                 "event_processing_failed", thread_id=thread.id, event_id=event.id
             )
+            await thread.emit(
+                "error",
+                {
+                    "message": "Something went wrong processing your request.",
+                },
+            )
+            await thread.emit("status", {"state": "idle"})
+            await thread.emit("done", {})
             if out:
                 await out.send(
                     thread.id,
@@ -273,6 +419,7 @@ async def _handle_approval(
     approval_config: ApprovalConfig | None,
     api_base: str | None = None,
     mcp_registry: Any = None,
+    store: Any = None,
 ) -> None:
     """Resolve an approval event while thread is in AWAITING_APPROVAL state.
 
@@ -305,7 +452,11 @@ async def _handle_approval(
                         arguments=tc_dict["arguments"],
                     ),
                 )
-                tool_msg = await execute_system_tool_call(tc)
+                # Build context for tools that need runtime state
+                tool_context = (
+                    {"store": store, "thread_id": thread.id} if store else None
+                )
+                tool_msg = await execute_system_tool_call(tc, context=tool_context)
                 await thread.add_message(tool_msg["role"], tool_msg["content"])
 
         thread.pending_approval = None
@@ -332,6 +483,7 @@ async def _handle_approval(
                 api_base=api_base,
                 approval_config=approval_config,
                 mcp_registry=mcp_registry,
+                store=store,  # enables built-in tools to access context store
             )
             if result.status == RunStatus.AWAITING_APPROVAL:
                 thread.state = ThreadState.AWAITING_APPROVAL
@@ -363,6 +515,7 @@ class ThreadManager:
         api_base: str | None = None,
         store: MessageStore | None = None,
         mcp_registry: Any = None,
+        skill_loader: Any = None,
     ) -> None:
         self.model = model
         self.adapter = adapter
@@ -370,6 +523,7 @@ class ThreadManager:
         self.api_base = api_base
         self.store = store
         self.mcp_registry: Any = mcp_registry
+        self.skill_loader: Any = skill_loader
         self._threads: dict[str, Thread] = {}
 
     async def _create_thread(
@@ -403,6 +557,8 @@ class ThreadManager:
                 approval_config=self.approval_config,
                 api_base=self.api_base,
                 mcp_registry=self.mcp_registry,
+                skill_loader=self.skill_loader,
+                store=self.store,
             )
         )
         self._threads[thread_id] = thread
@@ -444,6 +600,8 @@ class ThreadManager:
                 approval_config=self.approval_config,
                 api_base=self.api_base,
                 mcp_registry=self.mcp_registry,
+                skill_loader=self.skill_loader,
+                store=self.store,
             )
         )
         self._threads[thread_id] = thread

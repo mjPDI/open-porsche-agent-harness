@@ -32,13 +32,13 @@
           "threads"
         ],
         "summary": "Create Thread With Message",
-        "description": "Create a new thread with an initial message.\n\nPrimary entry point for the HTTP API \u2014 most integrations start here.",
+        "description": "Create a new thread with an initial message.\n\nPrimary entry point for the HTTP API \u2014 most integrations start here.\nIf ``skill`` is provided the skill is activated on the new thread and\na synthetic event kicks off the first stage.",
         "operationId": "create_thread_with_message_threads_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/MessageBody"
+                "$ref": "#/components/schemas/CreateThreadBody"
               }
             }
           },
@@ -470,6 +470,196 @@
         "responses": {
           "204": {
             "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/threads/{thread_id}/workflow": {
+      "get": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Get Workflow",
+        "description": "Return the current workflow state for a thread.\n\nWhen a skill is active the response includes the linearised stage list,\nper-stage status, timestamps, and any gate awaiting user action.",
+        "operationId": "get_workflow_threads__thread_id__workflow_get",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/threads/{thread_id}/gate": {
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Respond To Gate",
+        "description": "Submit a gate response to advance the workflow.\n\nThe ``option`` value corresponds to the ``value`` field of a gate\noption (which equals the target stage's ``next`` key in stages.yaml).",
+        "operationId": "respond_to_gate_threads__thread_id__gate_post",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GateBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/threads/{thread_id}/skill": {
+      "post": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Activate Skill On Thread",
+        "description": "Activate a skill on an existing thread.",
+        "operationId": "activate_skill_on_thread_threads__thread_id__skill_post",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkillActivateBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "threads"
+        ],
+        "summary": "Deactivate Skill On Thread",
+        "description": "Cancel/deactivate the active skill on a thread.",
+        "operationId": "deactivate_skill_on_thread_threads__thread_id__skill_delete",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillCancelledResponse"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -1017,6 +1207,31 @@
         ],
         "title": "ChatMessage"
       },
+      "CreateThreadBody": {
+        "properties": {
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "skill": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skill"
+          }
+        },
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "title": "CreateThreadBody",
+        "description": "Body for POST /threads \u2014 creates a thread with an initial message\nand optional skill activation."
+      },
       "CronResultBody": {
         "properties": {
           "job_name": {
@@ -1065,6 +1280,82 @@
         ],
         "title": "ErrorBody",
         "description": "Structured error report from a monitored service."
+      },
+      "GateBody": {
+        "properties": {
+          "option": {
+            "type": "string",
+            "title": "Option"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "option"
+        ],
+        "title": "GateBody",
+        "description": "Gate response payload submitted by the UI or an API caller."
+      },
+      "GateInfo": {
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "title": "Prompt"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/GateOption"
+            },
+            "type": "array",
+            "title": "Options"
+          }
+        },
+        "type": "object",
+        "required": [
+          "prompt",
+          "options"
+        ],
+        "title": "GateInfo",
+        "description": "Gate details attached to a stage that is awaiting user action."
+      },
+      "GateOption": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "value": {
+            "type": "string",
+            "title": "Value"
+          },
+          "next": {
+            "type": "string",
+            "title": "Next"
+          },
+          "requires_input": {
+            "type": "boolean",
+            "title": "Requires Input",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "value",
+          "next"
+        ],
+        "title": "GateOption",
+        "description": "A single option presented at a workflow gate."
       },
       "HTTPValidationError": {
         "properties": {
@@ -1231,6 +1522,39 @@
         "title": "ServerToolsResponse",
         "description": "Response for GET /mcp/servers/{name}/tools."
       },
+      "SkillActivateBody": {
+        "properties": {
+          "skill": {
+            "type": "string",
+            "title": "Skill"
+          }
+        },
+        "type": "object",
+        "required": [
+          "skill"
+        ],
+        "title": "SkillActivateBody",
+        "description": "Body for POST /threads/{thread_id}/skill."
+      },
+      "SkillCancelledResponse": {
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "title": "Thread Id"
+          },
+          "cancelled": {
+            "type": "boolean",
+            "title": "Cancelled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "thread_id",
+          "cancelled"
+        ],
+        "title": "SkillCancelledResponse",
+        "description": "Response for ``DELETE /threads/{id}/skill``."
+      },
       "SkillDetail": {
         "properties": {
           "name": {
@@ -1312,6 +1636,68 @@
         ],
         "title": "SkillSummary",
         "description": "Abbreviated skill info returned by the list endpoint."
+      },
+      "StageDetail": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "gate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GateInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "status"
+        ],
+        "title": "StageDetail",
+        "description": "One stage in the linearised workflow progress list."
       },
       "StatusResponse": {
         "properties": {
@@ -1604,6 +1990,72 @@
           "thread_id"
         ],
         "title": "WebhookResponse"
+      },
+      "WorkflowResponse": {
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          },
+          "skill": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skill"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "stage_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage Index"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "stages": {
+            "items": {
+              "$ref": "#/components/schemas/StageDetail"
+            },
+            "type": "array",
+            "title": "Stages",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "active"
+        ],
+        "title": "WorkflowResponse",
+        "description": "Response shape for ``GET /threads/{id}/workflow``."
       }
     }
   }

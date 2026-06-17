@@ -1,0 +1,237 @@
+/* ── Markdown rendered content ───────────────────────────────────────────── */
+
+.markdown {
+    font-size: 14px;
+    line-height: 1.65;
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+    color: inherit;
+}
+
+/* Kill top margin on first element and bottom margin on last */
+.markdown > :first-child {
+    margin-top: 0;
+}
+
+.markdown > :last-child {
+    margin-bottom: 0;
+}
+
+/* ── Headings ────────────────────────────────────────────────────────────── */
+
+.markdown h1,
+.markdown h2,
+.markdown h3,
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+    margin: 1.2em 0 0.5em;
+    line-height: 1.3;
+    font-weight: 700;
+}
+
+.markdown h1 {
+    font-size: 1.4em;
+}
+.markdown h2 {
+    font-size: 1.25em;
+}
+.markdown h3 {
+    font-size: 1.12em;
+}
+.markdown h4,
+.markdown h5,
+.markdown h6 {
+    font-size: 1em;
+}
+
+/* ── Block text ──────────────────────────────────────────────────────────── */
+
+.markdown p {
+    margin: 0.65em 0;
+}
+
+.markdown ul,
+.markdown ol {
+    margin: 0.65em 0;
+    padding-left: 1.5em;
+}
+
+.markdown li {
+    margin: 0.25em 0;
+}
+
+.markdown li > p {
+    margin: 0.3em 0;
+}
+
+.markdown blockquote {
+    margin: 0.75em 0;
+    padding: 6px 14px;
+    border-left: 3px solid #c0c0c0;
+    color: #555;
+    background: rgba(0, 0, 0, 0.02);
+    border-radius: 0 4px 4px 0;
+}
+
+.markdown blockquote > :first-child {
+    margin-top: 0;
+}
+.markdown blockquote > :last-child {
+    margin-bottom: 0;
+}
+
+/* ── Tables ──────────────────────────────────────────────────────────────── */
+
+.markdown table {
+    border-collapse: collapse;
+    margin: 0.75em 0;
+    width: 100%;
+    font-size: 13px;
+    display: block;
+    overflow-x: auto;
+}
+
+.markdown th,
+.markdown td {
+    border: 1px solid #d4d4d4;
+    padding: 7px 12px;
+    text-align: left;
+}
+
+.markdown th {
+    font-weight: 600;
+    background: rgba(0, 0, 0, 0.04);
+}
+
+.markdown tr:nth-child(even) td {
+    background: rgba(0, 0, 0, 0.015);
+}
+
+/* ── Horizontal rule ─────────────────────────────────────────────────────── */
+
+.markdown hr {
+    border: none;
+    border-top: 1px solid #d4d4d4;
+    margin: 1.2em 0;
+}
+
+/* ── Inline code ─────────────────────────────────────────────────────────── */
+
+.code-inline {
+    font-family:
+        "SF Mono", "Fira Code", "Fira Mono", "Roboto Mono", "Consolas",
+        "Liberation Mono", "Menlo", monospace;
+    font-size: 0.88em;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.07);
+    white-space: nowrap;
+}
+
+/* ── Code blocks ─────────────────────────────────────────────────────────── */
+
+.markdown pre {
+    margin: 0.75em 0;
+    padding: 14px 16px;
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.05);
+    overflow-x: auto;
+    font-size: 13px;
+    line-height: 1.55;
+    border: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+.code-block {
+    font-family:
+        "SF Mono", "Fira Code", "Fira Mono", "Roboto Mono", "Consolas",
+        "Liberation Mono", "Menlo", monospace;
+    white-space: pre;
+    background: none;
+    padding: 0;
+    border-radius: 0;
+}
+
+/* ── Images ──────────────────────────────────────────────────────────────── */
+
+.markdown img {
+    max-width: 100%;
+    border-radius: 6px;
+    margin: 0.5em 0;
+}
+
+/* ── Links ───────────────────────────────────────────────────────────────── */
+
+.markdown a {
+    color: #0068b4;
+    text-decoration: underline;
+    text-decoration-color: rgba(0, 104, 180, 0.3);
+    text-underline-offset: 2px;
+    transition: text-decoration-color 0.15s;
+}
+
+.markdown a:hover {
+    text-decoration-color: rgba(0, 104, 180, 0.8);
+}
+
+/* ── Task lists (GFM) ────────────────────────────────────────────────────── */
+
+.markdown input[type="checkbox"] {
+    margin-right: 6px;
+    vertical-align: middle;
+}
+
+/* ── Strong / emphasis ───────────────────────────────────────────────────── */
+
+.markdown strong {
+    font-weight: 700;
+}
+
+.markdown em {
+    font-style: italic;
+}
+
+/* ── Dark mode ──────────────────────────────────────────────────────────── */
+
+@media (prefers-color-scheme: dark) {
+    .markdown blockquote {
+        border-left-color: #555;
+        color: #aaa;
+        background: rgba(255, 255, 255, 0.03);
+    }
+
+    .markdown th {
+        background: rgba(255, 255, 255, 0.06);
+    }
+
+    .markdown th,
+    .markdown td {
+        border-color: #3a3a3a;
+    }
+
+    .markdown tr:nth-child(even) td {
+        background: rgba(255, 255, 255, 0.02);
+    }
+
+    .markdown hr {
+        border-top-color: #3a3a3a;
+    }
+
+    .code-inline {
+        background: rgba(255, 255, 255, 0.1);
+    }
+
+    .markdown pre {
+        background: rgba(255, 255, 255, 0.07);
+        border-color: rgba(255, 255, 255, 0.08);
+    }
+
+    .markdown a {
+        color: #5eb3f0;
+        text-decoration-color: rgba(94, 179, 240, 0.3);
+    }
+
+    .markdown a:hover {
+        text-decoration-color: rgba(94, 179, 240, 0.8);
+    }
+}

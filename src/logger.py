@@ -15,11 +15,10 @@ from __future__ import annotations
 import logging
 import logging.handlers
 from datetime import datetime
-from pathlib import Path
 
 import structlog
 
-from .config import LoggingConfig, ServiceConfig, load_config
+from .config import ServiceConfig, load_config
 
 
 def setup_logging(config: ServiceConfig | None = None) -> None:

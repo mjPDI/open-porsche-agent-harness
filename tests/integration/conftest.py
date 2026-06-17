@@ -5,7 +5,6 @@ Provides an async HTTP client backed by the real FastAPI app,
 with litellm mocked and copilot-api subprocess skipped.
 """
 
-import os
 from dataclasses import dataclass
 from unittest.mock import AsyncMock, patch
 
@@ -87,7 +86,9 @@ async def client(mock_llm, monkeypatch, tmp_path):
     from src.main import app
 
     transport = ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://test/harness-api-v1"
+    ) as c:
         # Manually trigger lifespan since ASGITransport doesn't
         async with app.router.lifespan_context(app):
             yield c

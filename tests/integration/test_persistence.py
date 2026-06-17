@@ -25,6 +25,7 @@ def _get_manager(client):
 
 async def _wait_for_thread(client, thread_id, timeout=5.0):
     """Poll until the thread has an assistant message."""
+    resp = None
     start = time.time()
     while time.time() - start < timeout:
         resp = await client.get(f"/threads/{thread_id}/history")
@@ -32,6 +33,7 @@ async def _wait_for_thread(client, thread_id, timeout=5.0):
         if any(m.get("role") == "assistant" for m in history):
             return history
         await asyncio.sleep(0.1)
+    assert resp is not None
     return resp.json()
 
 
@@ -99,7 +101,7 @@ class TestPersistence:
 
     async def test_channel_type_openai_compat(self, client, mock_llm):
         resp = await client.post(
-            "/v1/chat/completions",
+            "http://test/v1/chat/completions",
             json={"messages": [{"role": "user", "content": "hi"}]},
             headers={"x-thread-create": "true"},
         )
@@ -237,7 +239,7 @@ class TestMultiTurnCompletions:
 
         # First message — get thread_id
         resp1 = await client.post(
-            "/v1/chat/completions",
+            "http://test/v1/chat/completions",
             json={"messages": [{"role": "user", "content": "hello"}]},
             headers={"x-thread-create": "true"},
         )
@@ -246,7 +248,7 @@ class TestMultiTurnCompletions:
 
         # Second message — reuse thread via header
         resp2 = await client.post(
-            "/v1/chat/completions",
+            "http://test/v1/chat/completions",
             json={"messages": [{"role": "user", "content": "follow up"}]},
             headers={"x-thread-id": thread_id},
         )
@@ -269,14 +271,14 @@ class TestMultiTurnCompletions:
         ]
 
         resp1 = await client.post(
-            "/v1/chat/completions",
+            "http://test/v1/chat/completions",
             json={"messages": [{"role": "user", "content": "turn 1"}]},
             headers={"x-thread-create": "true"},
         )
         thread_id = resp1.headers["x-thread-id"]
 
         await client.post(
-            "/v1/chat/completions",
+            "http://test/v1/chat/completions",
             json={"messages": [{"role": "user", "content": "turn 2"}]},
             headers={"x-thread-id": thread_id},
         )
@@ -293,7 +295,7 @@ class TestMultiTurnCompletions:
     async def test_invalid_thread_id_creates_new_thread(self, client, mock_llm):
         """If the X-Thread-ID doesn't exist, a new thread is created."""
         resp = await client.post(
-            "/v1/chat/completions",
+            "http://test/v1/chat/completions",
             json={"messages": [{"role": "user", "content": "hi"}]},
             headers={"x-thread-id": "nonexistent-thread-id"},
         )
@@ -420,7 +422,7 @@ class TestLazyLoading:
 
         # Create via completions endpoint (channel_type = openai_compat)
         resp = await client.post(
-            "/v1/chat/completions",
+            "http://test/v1/chat/completions",
             json={"messages": [{"role": "user", "content": "from completions"}]},
             headers={"x-thread-create": "true"},
         )

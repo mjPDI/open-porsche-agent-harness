@@ -15,3 +15,7 @@ data/
 graphify-out/
 .pytest_cache/
 .vscode/
+
+# Web UI build artifacts
+web/node_modules/
+web/dist/

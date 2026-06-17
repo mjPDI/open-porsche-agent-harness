@@ -159,7 +159,8 @@ async def get_skill(name: str):
     path: Path = skill["path"]
 
     if path.is_dir():
-        instructions = (path / "SKILL.md").read_text()
+        raw = (path / "SKILL.md").read_text()
+        _, body = _parse_frontmatter(raw)
         stages = None
         stages_path = path / "stages.yaml"
         if stages_path.exists():
@@ -168,16 +169,17 @@ async def get_skill(name: str):
             name=skill["name"],
             description=skill["description"],
             has_stages=skill["has_stages"],
-            instructions=instructions,
+            instructions=body,
             stages=stages,
         )
 
     # Loose .md file
-    instructions = path.read_text()
+    raw = path.read_text()
+    _, body = _parse_frontmatter(raw)
     return SkillDetail(
         name=skill["name"],
         description=skill["description"],
         has_stages=False,
-        instructions=instructions,
+        instructions=body,
         stages=None,
     )

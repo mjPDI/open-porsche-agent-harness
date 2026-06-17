@@ -84,6 +84,7 @@ class StorageConfig:
     """SQLite persistence. Set db_path to ':memory:' in tests."""
 
     db_path: str = "data/harness.db"
+    fts_rebuild_interval: int = 300  # seconds between FTS5 safety-net rebuilds
 
 
 @dataclass
@@ -202,6 +203,11 @@ def load_config(path: Path | None = None) -> ServiceConfig:
         db_path=os.environ.get("SQLITE_DB_PATH")
         or stor_raw.get("db_path")
         or "data/harness.db",
+        fts_rebuild_interval=int(
+            os.environ.get("FTS_REBUILD_INTERVAL")
+            or stor_raw.get("fts_rebuild_interval")
+            or 300
+        ),
     )
 
     # Build MCP config
@@ -261,6 +267,6 @@ def _expand_env_vars(value: str) -> str:
     import re
 
     def _replace(match: re.Match) -> str:
-        return os.environ.get(match.group(1), match.group(0))
+        return os.environ.get(match.group(1)) or match.group(0)
 
     return re.sub(r"\$\{([^}]+)}", _replace, value)

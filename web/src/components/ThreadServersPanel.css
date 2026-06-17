@@ -1,0 +1,98 @@
+.servers-panel {
+  padding: 16px;
+}
+
+.servers-panel-title {
+  font-size: 14px;
+  font-weight: 700;
+  margin: 0 0 4px;
+}
+
+.servers-panel-hint {
+  font-size: 12px;
+  color: #666;
+  margin: 0 0 12px;
+}
+
+.servers-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.server-item {
+  margin: 0;
+}
+
+.server-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.server-label:hover {
+  background: rgba(0, 0, 0, 0.04);
+}
+
+.server-label--disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.server-checkbox {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+}
+
+.server-info {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.server-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.server-meta {
+  font-size: 11px;
+  color: #888;
+}
+
+.server-status {
+  flex-shrink: 0;
+  font-size: 10px;
+}
+
+.server-status--connected {
+  color: #4caf50;
+}
+
+.server-status--disconnected {
+  color: #ccc;
+}
+
+@media (prefers-color-scheme: dark) {
+  .server-label:hover {
+    background: rgba(255, 255, 255, 0.06);
+  }
+  .servers-panel-hint {
+    color: #999;
+  }
+  .server-meta {
+    color: #777;
+  }
+  .server-status--disconnected {
+    color: #555;
+  }
+}

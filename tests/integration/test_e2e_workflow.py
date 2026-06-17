@@ -6,6 +6,7 @@ import asyncio
 
 from src.config import ApprovalConfig
 from src.events import EventType
+from src.skills import get_workflow_state
 from src.thread import ThreadState
 from tests.integration.conftest import (
     FakeFunction,
@@ -253,3 +254,216 @@ class TestMeetingNotesWorkflow:
         assert len(message_sends) == 2
         assert "first message" in message_sends[0][1].lower()
         assert "follow-up" in message_sends[1][1].lower()
+
+
+class TestSkillWorkflowE2E:
+    """Comprehensive end-to-end test of the standup-summarizer skill workflow.
+
+    Demonstrates the full skill workflow lifecycle, testing:
+    - Skill activation and initial stage setup
+    - Gate advancement between stages
+    - State transitions with proper timestamps
+    - Metadata persistence
+    - Stage history accumulation
+    """
+
+    async def test_full_standup_summarizer_workflow_with_gate_advancement(
+        self, client, mock_llm
+    ):
+        """Complete workflow: activate, advance through gate, verify history.
+
+        Tests the core workflow mechanics:
+        1. Activate standup-summarizer skill → stage set to summarize
+        2. LLM processes → stage marked at_gate
+        3. Submit gate response → advance to publish stage
+        4. Verify state transitions and stage history
+        5. Verify metadata persistence
+        """
+        manager = client._transport.app.state.thread_manager
+
+        # Mock LLM responses BEFORE any requests so the drain loop has
+        # them ready:
+        #   [0] initial POST /threads message
+        #   [1] skill-activation synthetic event (summarize stage)
+        #   [2] gate-advance synthetic event (publish stage)
+        mock_llm.side_effect = [
+            make_text_response("Acknowledged"),
+            make_text_response(
+                "Summary: alice done, bob in progress\nActions: follow up"
+            ),
+            make_text_response("Published to Confluence"),
+        ]
+
+        resp = await client.post("/threads", json={"content": "test standup"})
+        thread_id = resp.json()["thread_id"]
+        await asyncio.sleep(0.3)
+
+        # Step 1: Activate skill
+        resp = await client.post(
+            f"/threads/{thread_id}/skill",
+            json={"skill": "standup-summarizer"},
+        )
+        assert resp.status_code == 201
+        assert resp.json()["skill"] == "standup-summarizer"
+        await asyncio.sleep(0.5)
+
+        # Step 2: Verify at_gate status
+        resp = await client.get(f"/threads/{thread_id}/workflow")
+        workflow = resp.json()
+        assert workflow["active"] is True
+        assert workflow["stage"] == "summarize"
+        assert workflow["stages"][0]["status"] == "at_gate"
+
+        # Step 3: Submit gate response (advance to publish)
+        resp = await client.post(
+            f"/threads/{thread_id}/gate",
+            json={"option": "publish"},
+        )
+        assert resp.status_code == 200, f"Gate failed: {resp.json()}"
+        assert resp.json()["stage"] == "publish"
+        await asyncio.sleep(0.5)
+
+        # Step 4: Verify summarize completed
+        resp = await client.get(f"/threads/{thread_id}/workflow")
+        workflow = resp.json()
+        assert workflow["stages"][0]["status"] == "completed"
+        assert workflow["stages"][0]["completed_at"] is not None
+
+        # Step 5: Verify internal state
+        thread = manager._threads[thread_id]
+        ws = get_workflow_state(thread)
+        assert ws is not None
+        assert len(ws.stage_history) >= 2
+        summarize_hist = [h for h in ws.stage_history if h.name == "summarize"][0]
+        assert summarize_hist.status == "completed"
+        assert summarize_hist.started_at is not None
+        assert summarize_hist.completed_at is not None
+
+    async def test_workflow_gate_response_with_message(self, client, mock_llm):
+        """Gate response can include a message for context."""
+        # Mock LLM: [0] initial msg, [1] summarize stage, [2] revise stage
+        mock_llm.side_effect = [
+            make_text_response("Acknowledged"),
+            make_text_response("Summary"),
+            make_text_response("Revised summary"),
+        ]
+
+        resp = await client.post("/threads", json={"content": "test"})
+        thread_id = resp.json()["thread_id"]
+        await asyncio.sleep(0.3)
+
+        await client.post(
+            f"/threads/{thread_id}/skill",
+            json={"skill": "standup-summarizer"},
+        )
+        await asyncio.sleep(0.5)
+
+        # Submit gate with message — should advance to revise stage
+        resp = await client.post(
+            f"/threads/{thread_id}/gate",
+            json={"option": "revise", "message": "Make it concise"},
+        )
+        assert resp.status_code == 200, f"Gate failed: {resp.json()}"
+        assert resp.json()["stage"] == "revise"
+        await asyncio.sleep(0.3)
+
+        # Verify the gate message ended up in thread history
+        manager = client._transport.app.state.thread_manager
+        thread = manager._threads[thread_id]
+        user_msgs = [m for m in thread.history if m.get("role") == "user"]
+        assert any("Make it concise" in m.get("content", "") for m in user_msgs)
+
+    async def test_workflow_gate_cancellation(self, client, mock_llm):
+        """Choosing cancel (next=done) clears the workflow."""
+        # Mock LLM: [0] initial msg, [1] summarize stage
+        mock_llm.side_effect = [
+            make_text_response("Acknowledged"),
+            make_text_response("Summary"),
+        ]
+
+        resp = await client.post("/threads", json={"content": "test"})
+        thread_id = resp.json()["thread_id"]
+        await asyncio.sleep(0.3)
+
+        await client.post(
+            f"/threads/{thread_id}/skill",
+            json={"skill": "standup-summarizer"},
+        )
+        await asyncio.sleep(0.5)
+
+        # Submit cancel — the "❌ Cancel" option has next: done
+        resp = await client.post(
+            f"/threads/{thread_id}/gate",
+            json={"option": "done"},
+        )
+        assert resp.status_code == 200
+
+        # Workflow should be cleared (advance_stage returns "done" and
+        # calls clear_workflow_state)
+        manager = client._transport.app.state.thread_manager
+        thread = manager._threads[thread_id]
+        ws = get_workflow_state(thread)
+        assert ws is None, "Workflow should be cleared after cancel"
+
+    async def test_workflow_stage_history_accumulates(self, client, mock_llm):
+        """Stage history entries accumulate with proper fields."""
+        # Mock LLM: [0] initial msg, [1] summarize stage
+        mock_llm.side_effect = [
+            make_text_response("Acknowledged"),
+            make_text_response("Summary"),
+        ]
+
+        resp = await client.post("/threads", json={"content": "test"})
+        thread_id = resp.json()["thread_id"]
+        await asyncio.sleep(0.3)
+
+        await client.post(
+            f"/threads/{thread_id}/skill",
+            json={"skill": "standup-summarizer"},
+        )
+        await asyncio.sleep(0.6)
+
+        manager = client._transport.app.state.thread_manager
+        thread = manager._threads[thread_id]
+        ws = get_workflow_state(thread)
+        assert ws is not None
+
+        # Verify history entries have required fields
+        assert len(ws.stage_history) >= 1
+        for entry in ws.stage_history:
+            assert entry.name is not None
+            assert entry.status is not None
+            assert entry.started_at is not None
+            if entry.status == "completed":
+                assert entry.completed_at is not None
+
+    async def test_workflow_metadata_persists(self, client, mock_llm):
+        """Workflow metadata persists across requests."""
+        # Mock LLM: [0] initial msg, [1] summarize stage
+        mock_llm.side_effect = [
+            make_text_response("Acknowledged"),
+            make_text_response("Summary"),
+        ]
+
+        resp = await client.post("/threads", json={"content": "test"})
+        thread_id = resp.json()["thread_id"]
+        await asyncio.sleep(0.3)
+
+        await client.post(
+            f"/threads/{thread_id}/skill",
+            json={"skill": "standup-summarizer"},
+        )
+        await asyncio.sleep(0.5)
+
+        manager = client._transport.app.state.thread_manager
+        thread = manager._threads[thread_id]
+
+        # Verify metadata
+        assert thread.metadata.get("workflow_skill") == "standup-summarizer"
+        assert thread.metadata.get("workflow_started_at") is not None
+        assert thread.metadata.get("workflow_stage") == "summarize"
+        assert thread.metadata.get("workflow_stage_history") is not None
+
+        # Verify persists after another request
+        await client.get(f"/threads/{thread_id}/workflow")
+        assert thread.metadata.get("workflow_skill") == "standup-summarizer"

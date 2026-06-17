@@ -1,0 +1,232 @@
+.skills-page {
+    padding: 24px 32px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+.skills-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.skill-card {
+    border: 1px solid #e0e0e0;
+    border-radius: 8px;
+    overflow: hidden;
+}
+
+@media (prefers-color-scheme: dark) {
+    .skill-card {
+        border-color: #333;
+    }
+}
+
+.skill-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px;
+    cursor: pointer;
+    transition: background 0.1s;
+}
+
+.skill-card-header:hover {
+    background: rgba(0, 0, 0, 0.02);
+}
+
+@media (prefers-color-scheme: dark) {
+    .skill-card-header:hover {
+        background: rgba(255, 255, 255, 0.03);
+    }
+}
+
+.skill-card-info {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1;
+    min-width: 0;
+}
+
+.skill-card-badges {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.skill-card-detail {
+    padding: 0 16px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.skill-detail-content {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.skill-instructions {
+    border-radius: 6px;
+    padding: 12px 16px;
+    font-size: 13px;
+    line-height: 1.55;
+    overflow-x: auto;
+    margin: 0;
+    background: rgba(0, 0, 0, 0.02);
+    border: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+@media (prefers-color-scheme: dark) {
+    .skill-instructions {
+        background: rgba(255, 255, 255, 0.03);
+        border-color: rgba(255, 255, 255, 0.08);
+    }
+}
+
+/* Typography */
+.page-title {
+    font-size: 28px;
+    font-weight: 700;
+    margin: 0;
+}
+
+.skill-name {
+    font-weight: 600;
+    font-size: 15px;
+}
+
+.skill-description {
+    font-size: 13px;
+    color: #666;
+    line-height: 1.4;
+}
+
+.skill-keywords {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 4px;
+}
+
+.skill-keyword {
+    display: inline-block;
+    font-size: 11px;
+    padding: 1px 7px;
+    border-radius: 3px;
+    background: rgba(0, 0, 0, 0.05);
+    color: #555;
+}
+
+@media (prefers-color-scheme: dark) {
+    .skill-description {
+        color: #999;
+    }
+    .skill-keyword {
+        background: rgba(255, 255, 255, 0.07);
+        color: #aaa;
+    }
+}
+
+.detail-label {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.error-text {
+    color: #d5001c;
+    margin: 0;
+}
+
+.muted-text {
+    color: #888;
+    margin: 0;
+    font-size: 14px;
+}
+
+/* Status tags */
+.status-tag {
+    display: inline-block;
+    padding: 2px 10px;
+    border-radius: 4px;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.5;
+}
+
+.status-tag--info {
+    background: #e0ecff;
+    color: #1a56db;
+}
+
+@media (prefers-color-scheme: dark) {
+    .status-tag--info {
+        background: #1b2a3a;
+        color: #80b0f0;
+    }
+}
+
+/* Buttons */
+.btn-icon {
+    border: none;
+    cursor: pointer;
+    background: transparent;
+    padding: 4px 8px;
+    font-size: 16px;
+    line-height: 1;
+    border-radius: 4px;
+}
+
+.btn-icon:hover {
+    background: rgba(0, 0, 0, 0.05);
+}
+
+@media (prefers-color-scheme: dark) {
+    .btn-icon:hover {
+        background: rgba(255, 255, 255, 0.08);
+    }
+}
+
+.skill-divider {
+    border: none;
+    border-top: 1px solid #e0e0e0;
+    margin: 0;
+}
+
+@media (prefers-color-scheme: dark) {
+    .skill-divider {
+        border-top-color: #333;
+    }
+}
+
+/* Spinner */
+.spinner {
+    font-size: 14px;
+    color: #888;
+}
+
+/* Stage config JSON */
+.skill-stages-json {
+    background: rgba(0, 0, 0, 0.03);
+    border: 1px solid rgba(0, 0, 0, 0.06);
+    border-radius: 6px;
+    padding: 12px 16px;
+    font-size: 12px;
+    font-family: "SF Mono", "Fira Code", "Consolas", "Menlo", monospace;
+    line-height: 1.5;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    margin: 0;
+}
+
+@media (prefers-color-scheme: dark) {
+    .skill-stages-json {
+        background: rgba(255, 255, 255, 0.04);
+        border-color: rgba(255, 255, 255, 0.08);
+    }
+}

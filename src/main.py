@@ -20,6 +20,7 @@ from fastapi import FastAPI
 
 from .communication_channels.slack_adapter import SlackAdapter
 from .config import load_config
+from .context_routes import context_router, thread_context_router
 from .events import EventType
 from .logger import setup_logging
 from .mcp_registry import MCPRegistry, MCPServerConfig
@@ -28,9 +29,12 @@ from .mcp_routes import thread_mcp_router
 from .openai_compat import router as openai_router
 from .routes import hooks_router, router
 from .skill_routes import router as skill_router
+from .skills import SkillLoader
+from .sse_routes import router as sse_router
 from .status_routes import router as status_router
 from .store import MessageStore
 from .thread import ThreadManager
+from .web_routes import mount_web_ui
 
 logger = structlog.get_logger()
 
@@ -41,8 +45,9 @@ COPILOT_API_DIR = Path(__file__).resolve().parent.parent / "copilot-api"
 # names — the ``openai/`` routing prefix is added at call time in
 # agent_runloop.py.
 MODEL_PREFERENCE = [
-    "claude-opus-4.6",
+    "claude-haiku-4.5",
     "claude-sonnet-4.6",
+    "claude-opus-4.6",
 ]
 
 # Auto-generated at startup so developers can see which models the running
@@ -220,12 +225,37 @@ async def lifespan(app: FastAPI):
     await store.init()
     app.state.store = store
 
+    # Start FTS5 background rebuild daemon — safety net that catches any
+    # FTS index drift (e.g. from manual DB edits or crash mid-write).
+    # Inline sync on create/update/delete handles the normal case.
+    fts_interval = config.storage.fts_rebuild_interval
+    fts_task: asyncio.Task | None = None
+
+    async def _fts_sync_loop(interval: int) -> None:
+        """Periodically rebuild the FTS5 index from the content table."""
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                await store.rebuild_fts_index()
+                logger.debug("fts_rebuild_complete")
+            except Exception:
+                logger.warning("fts_rebuild_failed", exc_info=True)
+
+    if fts_interval > 0:
+        fts_task = asyncio.create_task(_fts_sync_loop(fts_interval))
+        logger.info("fts_sync_started", interval_seconds=fts_interval)
+
+    # Initialize skill loader
+    skill_loader = SkillLoader()
+    app.state.skill_loader = skill_loader
+
     # Initialize thread manager with the proxy URL
     app.state.thread_manager = ThreadManager(
         model=model,
         api_base=api_base,
         adapter=adapter,
         store=store,
+        skill_loader=skill_loader,
     )
 
     # Start MCP registry
@@ -268,6 +298,8 @@ async def lifespan(app: FastAPI):
     yield
 
     # Shutdown
+    if fts_task is not None:
+        fts_task.cancel()
     if adapter:
         await adapter.stop()
     await app.state.thread_manager.shutdown()
@@ -296,15 +328,18 @@ app = FastAPI(
     ),
     lifespan=lifespan,
 )
-app.include_router(router)
-app.include_router(hooks_router)
+API_PREFIX = "/harness-api-v1"
+app.include_router(router, prefix=API_PREFIX)
+app.include_router(hooks_router, prefix=API_PREFIX)
 app.include_router(openai_router)
-app.include_router(mcp_router)
-app.include_router(thread_mcp_router, prefix="/threads")
-app.include_router(skill_router)
-app.include_router(status_router)
+app.include_router(mcp_router, prefix=API_PREFIX)
+app.include_router(thread_mcp_router, prefix=f"{API_PREFIX}/threads")
+app.include_router(skill_router, prefix=API_PREFIX)
+app.include_router(context_router, prefix=API_PREFIX)
+app.include_router(thread_context_router, prefix=API_PREFIX)
+app.include_router(status_router, prefix=API_PREFIX)
+app.include_router(sse_router, prefix=f"{API_PREFIX}/threads")
 
 
-@app.get("/")
-async def root():
-    return {"message": "Hello, World!"}
+# Mount web UI last — the catch-all must not shadow API routes
+mount_web_ui(app)

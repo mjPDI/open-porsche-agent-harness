@@ -1,0 +1,236 @@
+.thread-list-page {
+    padding: 24px 32px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+.thread-list-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.thread-create-form {
+    display: flex;
+    gap: 12px;
+    align-items: flex-end;
+    padding: 16px;
+    border: 1px solid #e0e0e0;
+    border-radius: 8px;
+}
+
+@media (prefers-color-scheme: dark) {
+    .thread-create-form {
+        border-color: #333;
+    }
+}
+
+.thread-create-form > :first-child {
+    flex: 1;
+}
+
+.thread-list-empty {
+    padding: 48px;
+    text-align: center;
+}
+
+.thread-table-wrapper {
+    overflow-x: auto;
+}
+
+.thread-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+}
+
+.thread-table th {
+    text-align: left;
+    padding: 10px 12px;
+    font-weight: 600;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: #888;
+    border-bottom: 2px solid #e0e0e0;
+}
+
+@media (prefers-color-scheme: dark) {
+    .thread-table th {
+        border-bottom-color: #333;
+    }
+}
+
+.thread-table td {
+    padding: 10px 12px;
+    border-bottom: 1px solid #f0f0f0;
+}
+
+@media (prefers-color-scheme: dark) {
+    .thread-table td {
+        border-bottom-color: #2a2a2a;
+    }
+}
+
+.thread-row {
+    cursor: pointer;
+    transition: background 0.1s;
+}
+
+.thread-row:hover {
+    background: rgba(0, 0, 0, 0.03);
+}
+
+@media (prefers-color-scheme: dark) {
+    .thread-row:hover {
+        background: rgba(255, 255, 255, 0.04);
+    }
+}
+
+.thread-row code {
+    font-size: 12px;
+    background: rgba(0, 0, 0, 0.05);
+    padding: 2px 6px;
+    border-radius: 4px;
+}
+
+@media (prefers-color-scheme: dark) {
+    .thread-row code {
+        background: rgba(255, 255, 255, 0.08);
+    }
+}
+
+/* Typography */
+.page-title {
+    font-size: 28px;
+    font-weight: 700;
+    margin: 0;
+}
+
+.error-text {
+    color: #d5001c;
+    margin: 0;
+}
+
+.muted-text {
+    color: #888;
+    margin: 0;
+    font-size: 14px;
+}
+
+/* Buttons */
+.btn {
+    border: none;
+    cursor: pointer;
+    font-size: 14px;
+    border-radius: 4px;
+    padding: 8px 16px;
+    font-weight: 600;
+    transition: background 0.15s;
+}
+
+.btn-primary {
+    background: #010205;
+    color: #fff;
+}
+
+.btn-primary:hover {
+    background: #333;
+}
+
+.btn-primary:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+@media (prefers-color-scheme: dark) {
+    .btn-primary {
+        background: #e0e0e0;
+        color: #111;
+    }
+    .btn-primary:hover {
+        background: #ccc;
+    }
+}
+
+.btn-icon {
+    background: transparent;
+    padding: 4px 8px;
+    font-size: 16px;
+    line-height: 1;
+}
+
+.btn-icon:hover {
+    background: rgba(0, 0, 0, 0.05);
+}
+
+@media (prefers-color-scheme: dark) {
+    .btn-icon:hover {
+        background: rgba(255, 255, 255, 0.08);
+    }
+}
+
+/* Text field */
+.text-field-wrapper {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.text-field-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #888;
+}
+
+.text-field-input {
+    padding: 8px 12px;
+    border: 1px solid #ccc;
+    border-radius: 4px;
+    font-size: 14px;
+    outline: none;
+}
+
+.text-field-input:focus {
+    border-color: #010205;
+}
+
+@media (prefers-color-scheme: dark) {
+    .text-field-input {
+        background: #1a1a1a;
+        border-color: #444;
+        color: #e0e0e0;
+    }
+    .text-field-input:focus {
+        border-color: #888;
+    }
+}
+
+/* Status tags */
+.status-tag {
+    display: inline-block;
+    padding: 2px 10px;
+    border-radius: 4px;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.5;
+}
+
+.status-tag--info {
+    background: #e0ecff;
+    color: #1a56db;
+}
+
+@media (prefers-color-scheme: dark) {
+    .status-tag--info {
+        background: #1b2a3a;
+        color: #80b0f0;
+    }
+}
+
+/* Spinner */
+.spinner {
+    font-size: 14px;
+    color: #888;
+}
