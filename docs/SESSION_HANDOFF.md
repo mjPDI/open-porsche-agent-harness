@@ -1,288 +1,342 @@
-# Session Handoff — 2026-06-16 (Context Store v2 Backend Complete)
+# Session Handoff — 2026-06-17 (Per-Message Context + Context Browser Complete)
 
-**Branch:** `feature/context-store`  
-**Parent branch:** `feature/web-ui` (109 UI tests, 350+ Python tests)  
-**Status:** 423 tests passing (279 unit + 144 integration), 0 TypeScript errors, 0 build warnings
+**Branch:** `feature/slash-commands-workflow-sse`  
+**Parent branch:** `develop` (merged from `feature/context-store`)  
+**Status:** 136 UI tests, 294 backend unit tests passing, 0 TypeScript errors
 
 ---
 
 ## What was done this session
 
-### 1. Context Store v2 — backend (Steps 1–7 complete)
+### 1. Per-message context attachment (full stack)
 
-**Commit:** `919d9da` — `feat: context store v2 — groups, FTS5 search, kind enum, built-in tools`
+Replaced the broken thread-level context injection (which dumped raw markdown as a user chat bubble on every invocation) with per-message context tagging.
 
-All backend work for Context Store v2 is done:
+| Layer | What changed |
+|-------|-------------|
+| **Backend: events.py** | `MessageEvent` accepts optional `context_ids: list[str]` |
+| **Backend: routes.py** | `MessageBody` accepts optional `context_ids`, passes to event |
+| **Backend: store.py** | `messages` table gains `context_ids TEXT` column (JSON array); `add_message` stores them; `get_history` resolves IDs → `{id, kind, label}` metadata |
+| **Backend: thread.py** | `add_message` forwards `context_ids` to store + includes in SSE `user_message` event; `_drain_queue` uses per-event `context_ids` instead of thread-level injection |
+| **Backend: agent_runloop.py** | `pre_user_content` is now ephemeral — injected into LLM messages array but NOT persisted or emitted to SSE |
+| **Frontend: types.ts** | `DisplayMessage` + `ThreadMessage` gain optional `context` field |
+| **Frontend: client.ts** | `sendMessage` accepts `context_ids` |
+| **Frontend: hooks.ts** | `useSendMessage` typed for `context_ids` |
+| **Frontend: useThreadStream.ts** | SSE `user_message` handler forwards `context` metadata |
+| **Frontend: ContextAttachModal** | New modal overlay (browse groups, FTS5 search, create new, checkboxes) |
+| **Frontend: MessageInput** | `📎` button opens modal, context pills below textarea, passes IDs on send |
+| **Frontend: ChatHistory** | Context annotations above user bubbles (muted pills, not bubbles) |
+| **Frontend: ThreadDetailPage** | Removed `ContextPanel` from sidebar, wired `contextIds` through `onSend` |
 
-| Step | What | Files |
-|------|------|-------|
-| 1 | Context groups schema + CRUD | `src/store.py` — `context_groups` table, `group_id` FK on `context_items`, 5 store methods, `_UNSET` sentinel, `_migrate()` for existing DBs |
-| 2 | Kind enum enforcement | `src/store.py` — `VALID_CONTEXT_KINDS` set, `src/context_routes.py` — `Literal` on `CreateContextBody.kind` |
-| 3 | FTS5 virtual table + sync | `src/store.py` — FTS5 table, inline sync on create/update/delete, `rebuild_fts_index()`, `search_context_items()`. `src/main.py` — `_fts_sync_loop` daemon (configurable via `storage.fts_rebuild_interval`, default 300s, env `FTS_REBUILD_INTERVAL`) |
-| 4 | Group API routes | `src/context_routes.py` — 5 endpoints on `/context/groups` |
-| 5 | Search endpoint | `src/context_routes.py` — `GET /context/search?q=&kind=&group_id=&after=&before=&limit=` |
-| 6 | Update item endpoint | `src/context_routes.py` — `PUT /context/{item_id}` (label + group_id) |
-| 7 | Built-in tools | `src/tools.py` — `search_context` + `attach_context` with `needs_context=True`, `src/agent_runloop.py` — `context` dict plumbing, `src/thread.py` — `store=store` threaded to `run_event()` |
+### 2. Context Browser page (Steps 8–10 from prior handoff)
 
-### 2. Integration test fix
+| What | Files |
+|------|-------|
+| Two-panel Context Browser | `web/src/pages/ContextPage.tsx` + `.css` + `.test.tsx` |
+| Sidebar nav update | `web/src/components/Sidebar.tsx` — "Context" item |
+| Route | `web/src/App.tsx` — `/context` → `ContextPage` |
+| API layer | `types.ts`, `client.ts`, `hooks.ts` — group CRUD, search, update item |
+| Mock factories | `web/src/test/mocks.ts` — groups + search |
 
-Updated all integration tests to use `/harness-api-v1` prefix (was broken since `02fe02d`):
-- `tests/integration/conftest.py` — `base_url` includes prefix
-- `tests/integration/test_api_contract.py` — stale `test_root` → `test_status`, `/v1/*` uses absolute URL
-- `tests/integration/test_persistence.py` — `/v1/*` uses absolute URL
-- `tests/integration/test_restart.py` — inline clients updated + `/v1/*` absolute
-- `tests/integration/test_threads.py` — stale `test_root` → `test_status`
+### 3. Bug fixes
+
+- **`GET /context` returned only ungrouped items** — route was passing `group_id=None` to store (which means "filter for NULL"), now only passes when query param is present; added `__none__` sentinel for explicit ungrouped filter
+- **Uncategorized group 404'd** — frontend now uses `useContextItems({ group_id: null })` instead of calling the group detail endpoint
+- **Add Item didn't assign group** — was using `source` field; fixed to pass `group_id`
 
 ---
 
-## What to do next: Frontend (Steps 8–10)
+## What to do next: Slash Commands + SSE Workflow Events
 
 ### Overview
 
-Build the Context Browser page, update the sidebar ContextPanel for groups, and add navigation.
+Replace the sidebar skill activation dropdown with inline slash commands in the message input. The agent drives skill progression through SSE events, updating a real-time workflow timeline in the sidebar.
 
-### Implementation order
+### Design principles
+
+1. **Activating a skill = sending a message that references it.** The user types `/standup-summarizer summarize today's standup` — both the message content AND the skill activation travel as one action.
+2. **The message text itself becomes context.** When a slash command is detected, the user's text (minus the `/skill-name` prefix) is treated as the initial instruction to the skill. Combined with any `📎` attachments.
+3. **The agent controls workflow progression.** SSE events are emitted as the agent moves through stages. The frontend renders these in real-time — no polling.
+4. **The sidebar workflow panel is the single source of workflow truth.** It replaces both the old `SkillActivator` (dropdown) and the polling-based `WorkflowPanel`.
+
+---
+
+### Implementation plan
 
 ```
-8.  Context Browser page              → web/src/pages/ContextPage.tsx + CSS
-9.  Sidebar ContextPanel updates      → web/src/components/ContextPanel.tsx
-10. Nav update                         → web/src/components/Sidebar.tsx, web/src/App.tsx
-11. Tests for all UI changes           → web/src/pages/ContextPage.test.tsx, etc.
+1.  Slash command detection + typeahead     → MessageInput.tsx
+2.  Backend: POST /threads/{id}/message     → detect slash prefix, activate skill
+3.  Backend: SSE workflow events            → thread.py, skills.py
+4.  Frontend: SSE workflow listener         → useThreadStream.ts
+5.  Frontend: WorkflowTimeline component    → replaces SkillActivator + WorkflowPanel
+6.  Frontend: inline chat annotations       → ChatHistory.tsx
+7.  Tests                                   → all layers
 ```
 
 ---
 
-## Step 8: Context Browser page
+### Step 1: Slash command detection + typeahead
 
-### Route: `/context`
+**File:** `web/src/components/MessageInput.tsx`
 
-### Layout: Two-panel
+When the user types `/` as the first character:
+- Show a dropdown above the textarea listing available skills (filtered by what follows `/`)
+- Each entry shows: skill name + one-line description
+- Arrow keys navigate, Enter selects, Escape dismisses
+- Selecting inserts `/skill-name ` (with trailing space) into the textarea — user can continue typing their instruction
+- Skills list comes from `useSkills()` hook (already available)
 
-**Left panel (280px):**
-- Search bar at top — filters across group names, item labels, and content (FTS5)
-- Group list sorted by most recently updated (newest item `created_at`). Uncategorized always last.
-- Each group shows name + item count badge
-- Selected group is highlighted
-- `[+ New Group]` button at bottom — inline form: name (required) + description (optional)
+On submit when content starts with `/`:
+- Parse: `/skill-name rest of the message`
+- Call a new `onActivateSkill(skillName, message, contextIds)` prop instead of `onSend`
+- The `📎` context attachment works identically — context pills + IDs pass through
 
-**Right panel (flex):**
-- Header: group name (editable inline), description (editable, optional), `[+ Add Item]`, `[Edit]`, `[Delete]` actions
-- Item list sorted newest-first within group
-- Each item row: kind icon + label (bold), kind + formatted size + relative date
-- Click item to expand inline (accordion) — shows full content as rendered markdown
-- Expanded item has `[Move to ▾]` dropdown + `[Delete]` button
-- Only one item expanded at a time
-
-**States:**
-- Empty (no groups): centered prompt — "Create your first group to organize context for your workflows." + `[+ Create Group]` button
-- No group selected: "Select a group to view its context items."
-- Group selected: full detail view
-- Search active: flat results in right panel with group names as subtitles, groups filtered in left panel
-
-**Uncategorized virtual group:**
-- Always exists when ungrouped items exist. Not shown if empty.
-- Cannot be renamed or deleted
-- Receives orphaned items when a group is deleted
-
-### Kind enum in UI
-
-The `[+ Add Item]` form uses a dropdown locked to:
-
-| Value | Display |
-|-------|---------|
-| `transcript` | Transcript |
-| `jira_ticket` | Jira Ticket |
-| `confluence_page` | Confluence Page |
-| `text` | Text |
-| `skill_output` | Skill Output |
-
-### Files to create
-
-| File | Purpose |
-|------|---------|
-| `web/src/pages/ContextPage.tsx` | Two-panel layout, group list, group detail |
-| `web/src/pages/ContextPage.css` | Styling |
-| `web/src/pages/ContextPage.test.tsx` | Tests |
-
-### Files to update
-
-| File | Change |
-|------|--------|
-| `web/src/api/types.ts` | Add `ContextGroupSummary`, `ContextGroupDetail`, `SearchResult`, `SearchResponse` |
-| `web/src/api/client.ts` | Add group CRUD + search API functions |
-| `web/src/api/hooks.ts` | Add group + search React Query hooks |
-| `web/src/test/mocks.ts` | Add mock factories for groups + search |
-| `web/src/App.tsx` | Add `/context` route |
-| `web/src/components/Sidebar.tsx` | Add "Context" nav item between "Threads" and "Skills" |
-
----
-
-## Step 9: Sidebar ContextPanel updates
-
-Update `web/src/components/ContextPanel.tsx`:
-
-- Attached items visually grouped under their group name (light subheading)
-- Items without a group show under "Uncategorized"
-- `[×]` remove button stays per-item (detaches from thread, doesn't delete)
-- "From catalog" picker shows items grouped by group
-- "Paste text" form gets an optional group picker dropdown (defaults to Uncategorized)
-- No group management from the sidebar
-
----
-
-## Step 10: Nav update
-
-In `web/src/components/Sidebar.tsx`, add to `navItems` between "Threads" and "Skills":
+**MessageInput props become:**
 ```ts
-{ to: '/context', label: 'Context', icon: 'list' as const },
-```
-
-In `web/src/App.tsx`, add route:
-```tsx
-<Route path="/context" element={<ContextPage />} />
-```
-
----
-
-## API endpoints — complete
-
-### Context catalog
-
-| Endpoint | Method | Purpose |
-|----------|--------|---------|
-| `/harness-api-v1/context` | `GET` | List all items (filterable by kind, group_id) |
-| `/harness-api-v1/context` | `POST` | Create item |
-| `/harness-api-v1/context/{id}` | `GET` | Read item |
-| `/harness-api-v1/context/{id}` | `PUT` | Update item (label, group) |
-| `/harness-api-v1/context/{id}` | `DELETE` | Delete item |
-| `/harness-api-v1/context/search` | `GET` | FTS5 search with structured filters |
-| `/harness-api-v1/context/groups` | `GET` | List groups |
-| `/harness-api-v1/context/groups` | `POST` | Create group |
-| `/harness-api-v1/context/groups/{id}` | `GET` | Group detail with items |
-| `/harness-api-v1/context/groups/{id}` | `PUT` | Update group |
-| `/harness-api-v1/context/groups/{id}` | `DELETE` | Delete group |
-
-### Thread context (unchanged)
-
-| Endpoint | Method | Purpose |
-|----------|--------|---------|
-| `/harness-api-v1/threads/{id}/context` | `GET` | List context attached to thread |
-| `/harness-api-v1/threads/{id}/context` | `PUT` | Set context for thread |
-
-### Thread lifecycle (unchanged)
-
-| Endpoint | Method | Purpose |
-|----------|--------|---------|
-| `/harness-api-v1/threads` | `POST` | Create thread |
-| `/harness-api-v1/threads` | `GET` | List threads |
-| `/harness-api-v1/threads/{id}` | `GET` | Thread detail |
-| `/harness-api-v1/threads/{id}` | `DELETE` | Delete thread |
-| `/harness-api-v1/threads/{id}/message` | `POST` | Send message |
-| `/harness-api-v1/threads/{id}/history` | `GET` | Message history |
-
-### Workflow (unchanged)
-
-| Endpoint | Method | Purpose |
-|----------|--------|---------|
-| `/harness-api-v1/threads/{id}/skill` | `POST` | Activate skill |
-| `/harness-api-v1/threads/{id}/skill` | `DELETE` | Cancel skill |
-| `/harness-api-v1/threads/{id}/workflow` | `GET` | Workflow state |
-| `/harness-api-v1/threads/{id}/gate` | `POST` | Submit gate response |
-
-### Other (unchanged)
-
-| Endpoint | Method | Purpose |
-|----------|--------|---------|
-| `/harness-api-v1/skills` | `GET` | List skills |
-| `/harness-api-v1/skills/{name}` | `GET` | Skill detail |
-| `/harness-api-v1/mcp/servers` | `GET` | MCP server list |
-| `/harness-api-v1/mcp/servers/{name}/tools` | `GET` | Server tools |
-| `/harness-api-v1/status` | `GET` | System health |
-| `/harness-api-v1/threads/{id}/servers` | `GET` | Thread MCP servers |
-| `/harness-api-v1/threads/{id}/servers` | `PUT` | Set thread MCP servers |
-| `/v1/chat/completions` | `POST` | OpenAI-compat (root level) |
-
----
-
-## Frontend patterns (for context)
-
-### API layer pattern
-
-```ts
-// types.ts — TypeScript interfaces matching Pydantic models
-export interface ContextGroupSummary { ... }
-
-// client.ts — thin fetch wrappers using apiBase()
-export async function getContextGroups(): Promise<GroupListResponse> {
-  return request<GroupListResponse>("/context/groups");
-}
-
-// hooks.ts — React Query hooks using the client functions
-export function useContextGroups() {
-  return useQuery({ queryKey: ["context-groups"], queryFn: api.getContextGroups });
+interface MessageInputProps {
+  onSend: (content: string, contextIds?: string[]) => void;
+  onActivateSkill: (skill: string, message: string, contextIds?: string[]) => void;
+  disabled?: boolean;
+  isPending?: boolean;
+  skills?: SkillSummary[];  // for typeahead
 }
 ```
 
-### Component patterns
+---
 
-- **Porsche Design System (PDS):** `PHeading`, `PDivider`, `PIcon`, `PButton`, etc. from `@porsche-design-system/components-react`
-- **Router:** `react-router-dom` with `NavLink` for sidebar, `useParams` in detail pages
-- **State:** React Query for server state, local `useState` for UI state
-- **Tests:** vitest + `@testing-library/react`, MSW not used — tests mock at the hook/fetch level
+### Step 2: Backend — unified message endpoint handles skill activation
 
-### Sidebar nav
+**File:** `src/routes.py`
 
-```ts
-const navItems = [
-  { to: '/', label: 'Dashboard', icon: 'home' as const },
-  { to: '/threads', label: 'Threads', icon: 'chat' as const },
-  // INSERT HERE: { to: '/context', label: 'Context', icon: 'list' as const },
-  { to: '/skills', label: 'Skills', icon: 'configurate' as const },
-  { to: '/mcp', label: 'MCP Inspector', icon: 'wrench' as const },
-];
+Update `POST /threads/{id}/message` to detect slash commands server-side:
+
+```python
+class MessageBody(BaseModel):
+    content: str
+    context_ids: list[str] | None = None
+
+@router.post("/{thread_id}/message")
+async def send_message(thread_id, body, request):
+    # Detect slash command
+    if body.content.startswith("/"):
+        parts = body.content.split(" ", 1)
+        skill_name = parts[0][1:]  # strip the "/"
+        user_message = parts[1] if len(parts) > 1 else ""
+        
+        # Activate skill
+        thread = await _get_thread_or_404(request, thread_id)
+        skill_loader = request.app.state.skill_loader
+        await activate_skill(thread, skill_name, skill_loader)
+        
+        # Push event with the user's message + context
+        event = MessageEvent(
+            user_message or f"Skill activated: {skill_name}",
+            context_ids=body.context_ids,
+        )
+        await manager.push_event(event, thread_id=thread_id, ...)
+    else:
+        # Normal message flow (unchanged)
+        event = MessageEvent(body.content, context_ids=body.context_ids)
+        await manager.push_event(event, thread_id=thread_id, ...)
 ```
+
+This means the frontend doesn't need a separate `activateSkill` API call. It's all through `sendMessage`. The separate `POST /threads/{id}/skill` endpoint remains for programmatic use but the UI never calls it.
+
+---
+
+### Step 3: Backend — SSE workflow events
+
+**Files:** `src/thread.py`, `src/skills.py`
+
+Add `thread.emit()` calls at each workflow transition point:
+
+| Where | Event | Payload |
+|-------|-------|---------|
+| `activate_skill()` (skills.py L587) | `skill_activated` | `{ skill, initial_stage, stages: [happy_path] }` |
+| `_drain_queue` after stage status → "at_gate" (thread.py L313-314) | `gate_reached` | `{ stage, index, gate: { prompt, options } }` |
+| `_drain_queue` after stage status → "completed" (thread.py L316-317) | `stage_completed` | `{ stage, index, summary }` |
+| `advance_stage()` (skills.py L367-374) | `stage_advanced` | `{ from_stage, to_stage, index }` |
+| `advance_stage()` when next="done" (skills.py L352-362) | `skill_completed` | `{ skill, stages_completed }` |
+| `deactivate_skill_on_thread` (routes.py L606) | `skill_cancelled` | `{ skill }` |
+
+**Problem:** `activate_skill()` and `advance_stage()` in skills.py don't have access to `thread.emit()` directly (they receive `thread: Any`). But `thread` IS the Thread dataclass which has `emit()`. So it works — just call `await thread.emit(...)` directly in those functions (make them async or add emit calls in the calling code in `_drain_queue`/`routes.py`).
+
+Note: `activate_skill()` is already async. `advance_stage()` is already async. Both receive the thread object. We just need to add emit calls.
+
+---
+
+### Step 4: Frontend — SSE workflow listener
+
+**File:** `web/src/api/useThreadStream.ts`
+
+Add state for workflow:
+```ts
+const [workflowState, setWorkflowState] = useState<WorkflowSSEState | null>(null);
+```
+
+Listen to the new events:
+```ts
+es.addEventListener("skill_activated", (e) => { ... });
+es.addEventListener("stage_completed", (e) => { ... });
+es.addEventListener("gate_reached", (e) => { ... });
+es.addEventListener("stage_advanced", (e) => { ... });
+es.addEventListener("skill_completed", (e) => { ... });
+es.addEventListener("skill_cancelled", (e) => { ... });
+```
+
+Return `workflowState` from the hook so `ThreadDetailPage` can pass it to the new WorkflowTimeline component.
+
+**This replaces `useWorkflow` polling entirely.** The `GET /threads/{id}/workflow` endpoint remains for initial page load (seed the state, like history), but live updates come from SSE.
+
+---
+
+### Step 5: Frontend — WorkflowTimeline component
+
+**File:** `web/src/components/WorkflowTimeline.tsx` (new, replaces `SkillActivator` + `WorkflowPanel`)
+
+A vertical timeline that lives in the sidebar:
+
+```
+┌─ WorkflowTimeline ──────────────────────┐
+│  ⚡ standup-summarizer          [Cancel] │
+├─────────────────────────────────────────┤
+│  ● summarize                            │
+│  │  ✓ Completed — "Meeting summary..."  │
+│  │                                      │
+│  ● publish                     RUNNING  │
+│  │  ◌ Agent is working...               │
+│  │                                      │
+│  ○ done                        PENDING  │
+└─────────────────────────────────────────┘
+```
+
+When a gate is reached:
+```
+│  ● summarize                  AT GATE   │
+│  │  Gate: Does this look correct?       │
+│  │  [✅ Looks good] [✏️ Modify] [❌]    │
+```
+
+Gates render inline in the timeline (same as current WorkflowPanel), but now driven by SSE `gate_reached` events instead of polling.
+
+---
+
+### Step 6: Frontend — inline chat annotations
+
+**File:** `web/src/components/ChatHistory.tsx`
+
+Render workflow events in the chat stream as subtle status lines (like the tool activity indicator, but for workflow):
+
+```
+  ┌─ workflow annotation ─────────────────────────┐
+  │  ⚡ standup-summarizer activated               │
+  └───────────────────────────────────────────────┘
+```
+
+```
+  ┌─ workflow annotation ─────────────────────────┐
+  │  ✓ summarize completed                        │
+  └───────────────────────────────────────────────┘
+```
+
+These are separate from the thinking/tool indicators. They use the same SSE events from step 4.
+
+---
+
+### Step 7: Context on skill activation
+
+The `stages.yaml` `context:` declarations specify which *kinds* of context items a skill needs:
+
+```yaml
+context:
+  - transcript
+stages:
+  summarize:
+    context:
+      - transcript
+```
+
+When the user types `/standup-summarizer`, the typeahead could show a hint: "Needs: transcript". If the user hasn't attached any transcript context, we could:
+- Show a warning: "This skill expects a transcript. Attach one with 📎"
+- Or auto-open the modal pre-filtered to `kind=transcript`
+
+This is a nice-to-have polish. The core flow works without it — the user can always `📎` whatever they want.
+
+---
+
+## API endpoints — current state
+
+### New/modified this session
+
+| Endpoint | Change |
+|----------|--------|
+| `POST /harness-api-v1/threads/{id}/message` | Now accepts `context_ids: list[str]` in body |
+| `GET /harness-api-v1/threads/{id}/history` | Returns `context: [{id, kind, label}]` on messages |
+| `GET /harness-api-v1/context` | Fixed: no longer filters by NULL group when no param given; `__none__` for explicit ungrouped |
+| SSE `user_message` event | Now includes `context` metadata when present |
+
+### Endpoints to modify next session
+
+| Endpoint | Planned change |
+|----------|---------------|
+| `POST /harness-api-v1/threads/{id}/message` | Detect `/skill-name` prefix → activate skill + send message in one call |
+| SSE stream | Add `skill_activated`, `stage_completed`, `gate_reached`, `stage_advanced`, `skill_completed`, `skill_cancelled` events |
+
+### Endpoints to deprecate (not delete)
+
+| Endpoint | Why |
+|----------|-----|
+| `POST /threads/{id}/skill` | Replaced by slash command in message endpoint (keep for API consumers) |
+| `PUT /threads/{id}/context` | Thread-level context replaced by per-message (keep for backward compat) |
+| `GET /threads/{id}/workflow` (polling) | Replaced by SSE events (keep for initial page load seeding) |
 
 ---
 
 ## File map (current state)
 
-### Web UI
+### Web UI — new/modified files this session
 
-| Area | Key files |
-|------|-----------|
-| **Vite config** | `web/vite.config.ts` (base `/`, proxy `/harness-api-v1` → `:8000`) |
-| **Entry** | `web/src/main.tsx` (PDS provider + QueryClient + BrowserRouter at `/`) |
-| **API layer** | `web/src/api/types.ts`, `client.ts`, `hooks.ts` |
-| **Pages** | `web/src/pages/DashboardPage.tsx`, `ThreadListPage.tsx`, `ThreadDetailPage.tsx`, `SkillsPage.tsx`, `MCPPage.tsx` |
-| **Components** | `web/src/components/Sidebar.tsx`, `ChatHistory.tsx`, `MessageInput.tsx`, `WorkflowPanel.tsx`, `GatePanel.tsx`, `StatusBadge.tsx`, `ThreadServersPanel.tsx`, `SkillActivator.tsx`, `ContextPanel.tsx`, `Markdown.tsx` |
-| **Test infra** | `web/src/test/setup.ts`, `test-utils.tsx` (providers at `/`), `mocks.ts` |
-| **Tests (13 files)** | `client.test.ts`, `App.test.tsx`, `StatusBadge.test.tsx`, `ChatHistory.test.tsx`, `WorkflowPanel.test.tsx`, `GatePanel.test.tsx`, `MessageInput.test.tsx`, `ThreadServersPanel.test.tsx`, `SkillActivator.test.tsx`, `DashboardPage.test.tsx`, `ThreadListPage.test.tsx`, `SkillsPage.test.tsx`, `ContextPanel.test.tsx` |
+| File | Purpose |
+|------|---------|
+| `web/src/components/ContextAttachModal.tsx` | Modal overlay for browsing/searching/selecting context items |
+| `web/src/components/ContextAttachModal.css` | Styles |
+| `web/src/components/ContextAttachModal.test.tsx` | 10 tests |
+| `web/src/components/MessageInput.tsx` | Now has 📎 button, context pills, passes context_ids |
+| `web/src/components/ChatHistory.tsx` | Renders context annotations above user bubbles |
+| `web/src/pages/ContextPage.tsx` + `.css` + `.test.tsx` | Two-panel context browser |
+| `web/src/pages/ThreadDetailPage.tsx` | Removed ContextPanel, wired context through onSend |
+| `web/src/api/useThreadStream.ts` | SSE user_message includes context |
 
-### Backend
+### Backend — modified files this session
 
-| Area | Key files |
-|------|-----------|
-| **FastAPI app** | `src/main.py` (routers under `/harness-api-v1`, SPA at `/`, FTS sync daemon) |
-| **Web UI serving** | `src/web_routes.py` (SPA at `/`, guards API paths) |
-| **SQLite store** | `src/store.py` (threads, messages, context_items, context_groups, thread_context, FTS5) |
-| **Context routes** | `src/context_routes.py` (CRUD + groups + search + thread attachment) |
-| **Thread routes** | `src/routes.py` (threads, workflow, gates, skills) |
-| **Skill routes** | `src/skill_routes.py` (skill discovery) |
-| **MCP routes** | `src/mcp_routes.py` (server + tool listing) |
-| **Status routes** | `src/status_routes.py` |
-| **Agent runloop** | `src/agent_runloop.py` (date injection, tool execution, context plumbing) |
-| **Tools** | `src/tools.py` (search_context, attach_context, needs_context flag) |
-| **Drain queue** | `src/thread.py` (context injection into pre_user_content, store→run_event) |
-| **Stage machine** | `src/skills.py` |
-| **Prompts** | `src/prompts.py` (system prompts by event type) |
-| **Config** | `src/config.py` (StorageConfig.fts_rebuild_interval) |
+| File | Purpose |
+|------|---------|
+| `src/events.py` | `MessageEvent` accepts `context_ids` |
+| `src/routes.py` | `MessageBody` accepts `context_ids` |
+| `src/store.py` | `context_ids` column, history returns metadata |
+| `src/thread.py` | Per-message context injection, SSE emit with metadata |
+| `src/agent_runloop.py` | Ephemeral `pre_user_content` (not persisted) |
+
+### Files to create next session
+
+| File | Purpose |
+|------|---------|
+| `web/src/components/WorkflowTimeline.tsx` | Replaces SkillActivator + WorkflowPanel, SSE-driven |
+| `web/src/components/SlashCommandMenu.tsx` | Typeahead dropdown for `/` commands |
+
+### Files to delete/deprecate next session
+
+| File | Action |
+|------|--------|
+| `web/src/components/SkillActivator.tsx` | Remove from ThreadDetailPage (file can stay) |
+| `web/src/components/WorkflowPanel.tsx` | Replace with WorkflowTimeline |
 
 ---
 
 ## Running the project
 
 ```bash
-# One-command dev startup (builds UI + starts harness)
+# One-command dev startup
 ./dev.sh
 
 # Or manually:
@@ -293,16 +347,20 @@ uv run uvicorn src.main:app --reload --reload-dir src
 # API at http://localhost:8000/harness-api-v1/
 
 # Tests
-cd web && npx vitest run              # 109 UI tests
-SKIP_COPILOT_API=1 python -m pytest tests/ -x -q  # 423 tests (279 unit + 144 integration)
+cd web && npx vitest run              # 136 UI tests
+SKIP_COPILOT_API=1 python -m pytest tests/ -x -q --ignore=tests/integration  # 294 unit tests
 ```
 
 ---
 
-## Phase 3 (deferred)
+## Key design decisions for next session
 
-- Context item search / full-text indexing with **LLM semantic reranking** (FTS5 pre-filters, LLM reranks top candidates)
-- Context size management (truncation, summarization for large items)
-- File upload endpoint (`POST /context/upload` with multipart)
-- Skill output → context item pipeline (output of one skill auto-catalogs as `skill_output` for downstream skills)
-- Transcriber daemon integration (separate repo — would `POST /harness-api-v1/context` on transcript completion)
+1. **Slash commands are the ONLY way to activate a skill from the UI.** The old dropdown goes away. `/skill-name your message here` is the UX.
+
+2. **The user's message text is context for the skill.** When you type `/standup-summarizer summarize today's blockers`, "summarize today's blockers" is both the user message shown in chat AND the input the agent receives alongside the skill instructions.
+
+3. **Backend detects slash commands in `send_message`.** No separate activation endpoint needed from the UI. One API call handles everything.
+
+4. **SSE events drive the workflow panel.** No more 2-second polling. The agent emits events as it progresses. The frontend listens and updates instantly.
+
+5. **WorkflowTimeline is the unified sidebar component.** Shows when a skill is active, renders the stage timeline with gates inline, and includes the cancel button. When no skill is active, it's hidden.
