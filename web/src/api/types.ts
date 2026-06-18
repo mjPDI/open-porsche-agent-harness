@@ -62,6 +62,18 @@ export interface StageDetail {
   gate: GateInfo | null;
 }
 
+export type SkillRunStatus = "started" | "completed" | "cancelled";
+
+export interface SkillRun {
+  id: string;
+  skill: string;
+  status: SkillRunStatus;
+  stages: { name: string; status: string; summary?: string }[];
+  started_at: string;
+  completed_at: string | null;
+  cancelled_at: string | null;
+}
+
 export interface WorkflowResponse {
   active: boolean;
   skill: string | null;
@@ -69,11 +81,29 @@ export interface WorkflowResponse {
   stage_index: number | null;
   started_at: string | null;
   stages: StageDetail[];
+  recent_runs: SkillRun[];
+}
+
+export interface WorkflowSSEState {
+  active: boolean;
+  skill: string | null;
+  stages: { name: string; status: string; summary?: string }[];
+  gate?: { stage: string; prompt: string; options: GateOption[] };
+}
+
+export interface WorkflowPanelState {
+  active: WorkflowSSEState | null;
+  recentRuns: SkillRun[];
 }
 
 export interface SkillCancelledResponse {
   thread_id: string;
   cancelled: boolean;
+}
+
+export interface SkillCompletedResponse {
+  thread_id: string;
+  completed: boolean;
 }
 
 // Skills

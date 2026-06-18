@@ -190,6 +190,7 @@ export function mockWorkflow(
         gate: null,
       }),
     ],
+    recent_runs: [],
     ...overrides,
   };
 }
@@ -202,6 +203,7 @@ export function mockInactiveWorkflow(): WorkflowResponse {
     stage_index: null,
     started_at: null,
     stages: [],
+    recent_runs: [],
   };
 }
 

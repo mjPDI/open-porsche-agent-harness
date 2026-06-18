@@ -7,7 +7,6 @@ export function useStatus() {
   return useQuery({
     queryKey: ["status"],
     queryFn: api.getStatus,
-    refetchInterval: 10_000,
   });
 }
 
@@ -17,7 +16,6 @@ export function useThreads() {
   return useQuery({
     queryKey: ["threads"],
     queryFn: api.getThreads,
-    refetchInterval: 5_000,
     select: (data) => data.threads,
   });
 }
@@ -77,10 +75,9 @@ export function useWorkflow(threadId: string | undefined) {
     queryKey: ["workflow", threadId],
     queryFn: () => api.getWorkflow(threadId!),
     enabled: !!threadId,
-    refetchInterval: (query) => {
-      const data = query.state.data;
-      return data?.active ? 2_000 : false;
-    },
+    // No polling — workflow updates come via SSE events.
+    // This query is only for initial page load seeding.
+    refetchInterval: false,
   });
 }
 
@@ -118,6 +115,26 @@ export function useDeactivateSkill(threadId: string) {
       void qc.invalidateQueries({ queryKey: ["workflow", threadId] });
       void qc.invalidateQueries({ queryKey: ["threads", threadId] });
     },
+  });
+}
+
+export function useCompleteSkill(threadId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.completeSkill(threadId),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["workflow", threadId] });
+      void qc.invalidateQueries({ queryKey: ["threads", threadId] });
+    },
+  });
+}
+
+export function useSkillRuns(threadId: string | undefined) {
+  return useQuery({
+    queryKey: ["skill-runs", threadId],
+    queryFn: () => api.getSkillRuns(threadId!),
+    enabled: !!threadId,
+    select: (data) => data.runs,
   });
 }
 

@@ -440,6 +440,7 @@ class TestWorkflowState:
             "workflow_stage": "stage1",
             "workflow_started_at": "2026-06-11T10:00:00+00:00",
             "workflow_stage_history": [],
+            "workflow_run_id": None,
         }
 
     def test_to_metadata_with_history(self):

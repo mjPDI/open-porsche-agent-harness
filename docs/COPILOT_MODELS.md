@@ -1,6 +1,6 @@
 # Available Copilot Proxy Models
 
-*Auto-generated at server startup — 2026-06-18 16:02:49 UTC*
+*Auto-generated at server startup — 2026-06-18 19:01:07 UTC*
 
 | ID | Display Name | Owner |
 |---|---|---|

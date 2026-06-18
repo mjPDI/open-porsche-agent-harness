@@ -17,6 +17,8 @@ Components
 
 from __future__ import annotations
 
+import json
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -36,6 +38,7 @@ _META_SKILL = "workflow_skill"
 _META_STAGE = "workflow_stage"
 _META_STARTED_AT = "workflow_started_at"
 _META_HISTORY = "workflow_stage_history"
+_META_RUN_ID = "workflow_run_id"
 
 # Maximum length for stage summaries stored in history.
 _SUMMARY_MAX_LEN = 500
@@ -95,6 +98,7 @@ class WorkflowState:
     stage: str
     workflow_started_at: str  # ISO 8601
     stage_history: list[StageHistoryEntry] = field(default_factory=list)
+    run_id: str | None = None
 
     def to_metadata(self) -> dict[str, Any]:
         """Return the workflow-specific metadata keys (for merging into thread.metadata)."""
@@ -103,6 +107,7 @@ class WorkflowState:
             _META_STAGE: self.stage,
             _META_STARTED_AT: self.workflow_started_at,
             _META_HISTORY: [e.to_dict() for e in self.stage_history],
+            _META_RUN_ID: self.run_id,
         }
 
 
@@ -219,6 +224,7 @@ def get_workflow_state(thread: Any) -> WorkflowState | None:
         stage=meta.get(_META_STAGE, ""),
         workflow_started_at=meta.get(_META_STARTED_AT, ""),
         stage_history=[StageHistoryEntry.from_dict(h) for h in raw_history],
+        run_id=meta.get(_META_RUN_ID),
     )
 
 
@@ -239,6 +245,7 @@ def clear_workflow_state(thread: Any) -> None:
     thread.metadata.pop(_META_SKILL, None)
     thread.metadata.pop(_META_STAGE, None)
     thread.metadata.pop(_META_STARTED_AT, None)
+    thread.metadata.pop(_META_RUN_ID, None)
     # Keep stage_history intentionally — see design doc §DELETE /threads/{id}/skill
 
 
@@ -321,10 +328,20 @@ async def advance_stage(
     if not gate:
         raise ValueError(f"Stage '{state.stage}' has no gate options")
 
-    # Find the matching gate option — match on label (the user-facing value).
+    # Find the matching gate option — match on label, next, or fuzzy match
+    # against the label (handles agent-generated values like "cancel" matching
+    # "❌ Cancel" from stages.yaml).
     matched_option: dict[str, Any] | None = None
+    option_lower = option_value.lower().strip()
     for opt in gate:
-        if opt.get("label") == option_value or opt.get("next") == option_value:
+        label = opt.get("label", "")
+        nxt = opt.get("next", "")
+        if (
+            label == option_value
+            or nxt == option_value
+            or option_lower == nxt.lower()
+            or option_lower in label.lower()
+        ):
             matched_option = opt
             break
 
@@ -347,22 +364,54 @@ async def advance_stage(
             entry.summary = summary
             break
 
-    # --- Handle "done" — workflow complete --------------------------------
+    # --- Handle "done" — workflow complete or cancelled ----------------------
 
     if next_stage == "done":
+        # Determine if this is a cancellation based on the option label
+        label_lower = matched_option.get("label", "").lower()
+        is_cancel = any(
+            kw in label_lower for kw in ("cancel", "❌", "abort", "stop", "skip")
+        )
+
         set_workflow_state(thread, state)  # persist the completed entry
         clear_workflow_state(thread)
         await _persist_metadata(thread)
-        log.info(
-            "workflow_completed",
-            thread=thread.id,
-            skill=state.skill,
-            final_stage=state.stage,
-        )
-        return "done"
+
+        if is_cancel:
+            await thread.emit(
+                "skill_cancelled",
+                {"skill": state.skill, "run_id": state.run_id},
+            )
+            log.info(
+                "workflow_cancelled_via_gate",
+                thread=thread.id,
+                skill=state.skill,
+                final_stage=state.stage,
+                option=matched_option.get("label", ""),
+            )
+            return "cancelled"
+        else:
+            await thread.emit(
+                "skill_completed",
+                {
+                    "skill": state.skill,
+                    "run_id": state.run_id,
+                    "stages_completed": len(
+                        [e for e in state.stage_history if e.status == "completed"]
+                    ),
+                },
+            )
+            log.info(
+                "workflow_completed",
+                thread=thread.id,
+                skill=state.skill,
+                final_stage=state.stage,
+            )
+            return "done"
 
     # --- Advance to the next stage ----------------------------------------
 
+    prev_stage = state.stage
     state.stage = next_stage
     state.stage_history.append(
         StageHistoryEntry(
@@ -373,6 +422,16 @@ async def advance_stage(
     )
     set_workflow_state(thread, state)
     await _persist_metadata(thread)
+
+    # Emit SSE
+    await thread.emit(
+        "stage_advanced",
+        {
+            "from_stage": prev_stage,
+            "to_stage": next_stage,
+            "index": len(state.stage_history) - 1,
+        },
+    )
 
     log.info(
         "stage_advanced",
@@ -457,10 +516,22 @@ def build_skill_prompt(
     # Get the last output summary from stage_history for context.
     last_output = _last_output_summary(state)
 
+    # Build list of all stage names for the agent's awareness
+    all_stages = list(stages.keys())
+
     stage_directive = (
         "--- WORKFLOW STATE ---\n"
-        f"Stage: {state.stage}\n"
+        f"Skill: {state.skill}\n"
+        f"Current stage: {state.stage}\n"
+        f"All stages: {all_stages}\n"
         f"Previous output: {last_output}\n"
+        "\n"
+        "IMPORTANT: Use the `update_workflow` tool to signal your progress:\n"
+        "- When you finish this stage's work, call update_workflow with status='at_gate' "
+        "and a gate object to present choices to the user.\n"
+        "- The gate prompt and options should match what the directive tells you to present.\n"
+        "- When presenting a gate, STOP generating text after the tool call — "
+        "wait for the user's response.\n"
         "\n"
         "=== STAGE DIRECTIVE (FOLLOW THIS EXACTLY) ===\n"
         f"{directive}"
@@ -561,6 +632,7 @@ async def activate_skill(
         raise ValueError(f"Skill '{skill_name}' not found")
 
     now = _now_iso()
+    run_id = uuid.uuid4().hex
 
     # Determine initial stage.
     if skill.has_stages and skill.stages_config:
@@ -579,10 +651,33 @@ async def activate_skill(
         stage=initial_stage,
         workflow_started_at=now,
         stage_history=[initial_entry],
+        run_id=run_id,
     )
 
     set_workflow_state(thread, state)
     await _persist_metadata(thread)
+
+    # Persist skill run to the store
+    if thread._store is not None:
+        stages_json = json.dumps([e.to_dict() for e in state.stage_history])
+        await thread._store.create_skill_run(
+            run_id, thread.id, skill_name, now, stages_json
+        )
+
+    # Emit SSE event
+    happy_path = (
+        derive_happy_path(skill.stages_config)
+        if skill.stages_config
+        else [initial_stage]
+    )
+    await thread.emit(
+        "skill_activated",
+        {
+            "skill": skill_name,
+            "initial_stage": initial_stage,
+            "stages": happy_path,
+        },
+    )
 
     log.info(
         "skill_activated",

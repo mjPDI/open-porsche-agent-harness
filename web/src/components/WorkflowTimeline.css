@@ -1,0 +1,455 @@
+.workflow-timeline {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px;
+    border-bottom: 1px solid #e0e0e0;
+}
+
+@media (prefers-color-scheme: dark) {
+    .workflow-timeline {
+        border-bottom-color: #333;
+    }
+}
+
+/* Header */
+.workflow-timeline-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.workflow-timeline-skill {
+    font-size: 14px;
+    font-weight: 700;
+    margin: 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.workflow-timeline-cancel {
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    border: none;
+    border-radius: 5px;
+    cursor: pointer;
+    white-space: nowrap;
+    background: #d5001c;
+    color: white;
+    flex-shrink: 0;
+}
+
+.workflow-timeline-cancel:hover:not(:disabled) {
+    background: #b80018;
+}
+
+.workflow-timeline-cancel:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+/* Stages list */
+.workflow-timeline-stages {
+    display: flex;
+    flex-direction: column;
+}
+
+/* Individual stage */
+.workflow-timeline-stage {
+    display: flex;
+    gap: 12px;
+}
+
+.workflow-timeline-indicator {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding-top: 3px;
+}
+
+.workflow-timeline-dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 9px;
+    line-height: 1;
+    color: white;
+}
+
+.workflow-timeline-dot--completed {
+    background: #01852f;
+}
+
+.workflow-timeline-dot--running {
+    background: #0063b9;
+    box-shadow: 0 0 0 3px rgba(0, 99, 185, 0.2);
+}
+
+.workflow-timeline-dot--at_gate {
+    background: #e68a00;
+    box-shadow: 0 0 0 3px rgba(230, 138, 0, 0.2);
+}
+
+.workflow-timeline-dot--pending {
+    background: transparent;
+    border: 2px solid #ccc;
+}
+
+@media (prefers-color-scheme: dark) {
+    .workflow-timeline-dot--pending {
+        border-color: #555;
+    }
+}
+
+.workflow-timeline-line {
+    width: 2px;
+    flex: 1;
+    min-height: 16px;
+    background: #e0e0e0;
+    margin-top: 4px;
+}
+
+@media (prefers-color-scheme: dark) {
+    .workflow-timeline-line {
+        background: #444;
+    }
+}
+
+.workflow-timeline-line--completed {
+    background: #01852f;
+}
+
+/* Stage content */
+.workflow-timeline-content {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-bottom: 14px;
+    min-width: 0;
+}
+
+.workflow-timeline-stage:last-child .workflow-timeline-content {
+    padding-bottom: 0;
+}
+
+.workflow-timeline-stage:last-child .workflow-timeline-line {
+    display: none;
+}
+
+.workflow-timeline-stage-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.workflow-timeline-stage-name {
+    font-size: 13px;
+    font-weight: 600;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.workflow-timeline-stage-name--pending {
+    color: #999;
+}
+
+@media (prefers-color-scheme: dark) {
+    .workflow-timeline-stage-name--pending {
+        color: #666;
+    }
+}
+
+.workflow-timeline-badge {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 3px;
+    text-transform: uppercase;
+    letter-spacing: 0.3px;
+    flex-shrink: 0;
+}
+
+.workflow-timeline-badge--running {
+    background: rgba(0, 99, 185, 0.1);
+    color: #0063b9;
+}
+
+.workflow-timeline-badge--at_gate {
+    background: rgba(230, 138, 0, 0.1);
+    color: #e68a00;
+}
+
+.workflow-timeline-badge--pending {
+    background: rgba(0, 0, 0, 0.04);
+    color: #999;
+}
+
+@media (prefers-color-scheme: dark) {
+    .workflow-timeline-badge--running {
+        background: rgba(0, 99, 185, 0.2);
+        color: #5aabf0;
+    }
+    .workflow-timeline-badge--at_gate {
+        background: rgba(230, 138, 0, 0.2);
+        color: #ffb84d;
+    }
+    .workflow-timeline-badge--pending {
+        background: rgba(255, 255, 255, 0.05);
+        color: #666;
+    }
+}
+
+.workflow-timeline-summary {
+    font-size: 12px;
+    color: #555;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+@media (prefers-color-scheme: dark) {
+    .workflow-timeline-summary {
+        color: #aaa;
+    }
+}
+
+.workflow-timeline-hint {
+    font-size: 12px;
+    color: #666;
+    margin: 0;
+    font-style: italic;
+}
+
+@media (prefers-color-scheme: dark) {
+    .workflow-timeline-hint {
+        color: #888;
+    }
+}
+
+/* Gate UI */
+.workflow-timeline-gate {
+    margin-top: 6px;
+    padding: 10px 12px;
+    background: rgba(230, 138, 0, 0.06);
+    border: 1px solid rgba(230, 138, 0, 0.2);
+    border-radius: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+@media (prefers-color-scheme: dark) {
+    .workflow-timeline-gate {
+        background: rgba(230, 138, 0, 0.08);
+        border-color: rgba(230, 138, 0, 0.25);
+    }
+}
+
+.workflow-timeline-gate-prompt {
+    font-size: 12px;
+    font-weight: 600;
+    margin: 0;
+    color: #444;
+}
+
+@media (prefers-color-scheme: dark) {
+    .workflow-timeline-gate-prompt {
+        color: #ddd;
+    }
+}
+
+.workflow-timeline-gate-options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.workflow-timeline-gate-btn {
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid #ccc;
+    border-radius: 5px;
+    cursor: pointer;
+    background: white;
+    color: #333;
+    transition:
+        background 0.1s,
+        border-color 0.1s;
+}
+
+.workflow-timeline-gate-btn:hover:not(:disabled) {
+    background: #f0f0f0;
+    border-color: #0063b9;
+    color: #0063b9;
+}
+
+.workflow-timeline-gate-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+@media (prefers-color-scheme: dark) {
+    .workflow-timeline-gate-btn {
+        background: #2a2a2a;
+        border-color: #555;
+        color: #ddd;
+    }
+    .workflow-timeline-gate-btn:hover:not(:disabled) {
+        background: #333;
+        border-color: #5aabf0;
+        color: #5aabf0;
+    }
+}
+
+/* Complete button */
+.workflow-timeline-complete {
+    margin-top: 12px;
+    padding: 10px 16px;
+    font-size: 13px;
+    font-weight: 700;
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+    background: #01852f;
+    color: white;
+    width: 100%;
+    transition: background 0.15s;
+}
+
+.workflow-timeline-complete:hover:not(:disabled) {
+    background: #006b26;
+}
+
+.workflow-timeline-complete:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+/* History section */
+.workflow-timeline-history {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.workflow-timeline-history-divider {
+    height: 1px;
+    background: #e0e0e0;
+    margin: 8px 0;
+}
+
+@media (prefers-color-scheme: dark) {
+    .workflow-timeline-history-divider {
+        background: #333;
+    }
+}
+
+.workflow-timeline-history-label {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: #888;
+    margin: 0 0 4px 0;
+}
+
+/* Accordion */
+.workflow-accordion {
+    border: 1px solid #e8e8e8;
+    border-radius: 6px;
+    overflow: hidden;
+}
+
+.workflow-accordion--cancelled {
+    opacity: 0.7;
+}
+
+@media (prefers-color-scheme: dark) {
+    .workflow-accordion {
+        border-color: #383838;
+    }
+}
+
+.workflow-accordion-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 8px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    border: none;
+    background: rgba(0, 0, 0, 0.02);
+    cursor: pointer;
+    text-align: left;
+    transition: background 0.1s;
+}
+
+.workflow-accordion-header:hover {
+    background: rgba(0, 0, 0, 0.05);
+}
+
+@media (prefers-color-scheme: dark) {
+    .workflow-accordion-header {
+        background: rgba(255, 255, 255, 0.03);
+    }
+    .workflow-accordion-header:hover {
+        background: rgba(255, 255, 255, 0.06);
+    }
+}
+
+.workflow-accordion-indicator {
+    font-size: 9px;
+    color: #888;
+    width: 12px;
+    flex-shrink: 0;
+}
+
+.workflow-accordion-skill {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.workflow-accordion-skill--cancelled {
+    text-decoration: line-through;
+    color: #999;
+}
+
+.workflow-accordion-status {
+    font-size: 11px;
+    flex-shrink: 0;
+}
+
+.workflow-accordion-status--completed {
+    color: #01852f;
+}
+
+.workflow-accordion-status--cancelled {
+    color: #999;
+}
+
+.workflow-accordion-body {
+    padding: 8px 12px 12px;
+    border-top: 1px solid #e8e8e8;
+}
+
+@media (prefers-color-scheme: dark) {
+    .workflow-accordion-body {
+        border-top-color: #383838;
+    }
+}

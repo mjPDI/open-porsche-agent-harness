@@ -5,6 +5,8 @@ import type {
   ThreadMessage,
   WorkflowResponse,
   SkillCancelledResponse,
+  SkillCompletedResponse,
+  SkillRun,
   SkillSummary,
   SkillDetail,
   MCPServer,
@@ -124,6 +126,21 @@ export function deactivateSkill(
   return request<SkillCancelledResponse>(`/threads/${threadId}/skill`, {
     method: "DELETE",
   });
+}
+
+export function completeSkill(
+  threadId: string,
+): Promise<SkillCompletedResponse> {
+  return request<SkillCompletedResponse>(
+    `/threads/${threadId}/skill/complete`,
+    {
+      method: "POST",
+    },
+  );
+}
+
+export function getSkillRuns(threadId: string): Promise<{ runs: SkillRun[] }> {
+  return request<{ runs: SkillRun[] }>(`/threads/${threadId}/skill-runs`);
 }
 
 // ── Skills ──────────────────────────────────────────────────────────────────

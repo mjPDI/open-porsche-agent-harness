@@ -19,6 +19,10 @@
     gap: 6px;
 }
 
+.message-input-textarea-wrapper {
+    position: relative;
+}
+
 /* Context pills row */
 .message-input-context {
     display: flex;

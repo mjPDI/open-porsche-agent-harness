@@ -15,18 +15,18 @@ import {
   useSubmitGate,
   useThreadServers,
   useSetThreadServers,
-  useActivateSkill,
+  useSkills,
   useDeactivateSkill,
+  useCompleteSkill,
 } from "../api/hooks";
 import { useThreadStream } from "../api/useThreadStream";
 import type { DisplayMessage } from "../api/types";
 import type { ThreadMessage } from "../api/types";
 import ChatHistory from "../components/ChatHistory";
 import MessageInput from "../components/MessageInput";
-import WorkflowPanel from "../components/WorkflowPanel";
+import WorkflowTimeline from "../components/WorkflowTimeline";
 
 import ThreadServersPanel from "../components/ThreadServersPanel";
-import SkillActivator from "../components/SkillActivator";
 import "./ThreadDetailPage.css";
 
 /** Convert a backend ThreadMessage to a DisplayMessage for rendering. */
@@ -54,11 +54,13 @@ export default function ThreadDetailPage() {
   const submitGate = useSubmitGate(id ?? "");
   const { data: threadServers } = useThreadServers(id);
   const setServers = useSetThreadServers(id ?? "");
-  const activateSkill = useActivateSkill(id ?? "");
+  const { data: skills } = useSkills();
   const deactivateSkill = useDeactivateSkill(id ?? "");
+  const completeSkill = useCompleteSkill(id ?? "");
 
   // SSE stream hook
-  const { messages, status, activeTools, seedMessages } = useThreadStream(id);
+  const { messages, status, activeTools, workflowPanel, seedMessages } =
+    useThreadStream(id);
 
   // Seed stream messages from initial history fetch (one-time)
   const seeded = useRef(false);
@@ -96,7 +98,9 @@ export default function ThreadDetailPage() {
   }
 
   const hasWorkflow =
-    workflow && (workflow.active || workflow.stages.length > 0);
+    workflowPanel.active ||
+    workflowPanel.recentRuns.length > 0 ||
+    (workflow && (workflow.active || workflow.stages.length > 0));
 
   return (
     <div
@@ -139,27 +143,24 @@ export default function ThreadDetailPage() {
             })
           }
           disabled={sendMessage.isPending}
+          skills={skills}
         />
       </div>
 
       <div className="thread-detail-sidebar">
-        <SkillActivator
-          workflow={workflow}
-          onActivate={(skill) => activateSkill.mutate(skill)}
-          onDeactivate={() => deactivateSkill.mutate()}
-          isActivating={activateSkill.isPending}
-          isDeactivating={deactivateSkill.isPending}
+        <WorkflowTimeline
+          workflowState={workflowPanel.active}
+          recentRuns={workflowPanel.recentRuns}
+          polledWorkflow={workflow}
+          onGateSubmit={(option, message) =>
+            submitGate.mutate({ option, message })
+          }
+          onCancel={() => deactivateSkill.mutate()}
+          onComplete={() => completeSkill.mutate()}
+          gateSubmitting={submitGate.isPending}
+          isCancelling={deactivateSkill.isPending}
+          isCompleting={completeSkill.isPending}
         />
-
-        {hasWorkflow && (
-          <WorkflowPanel
-            workflow={workflow}
-            onGateSubmit={(option, message) =>
-              submitGate.mutate({ option, message })
-            }
-            gateSubmitting={submitGate.isPending}
-          />
-        )}
         {threadServers && (
           <ThreadServersPanel
             threadServers={threadServers}

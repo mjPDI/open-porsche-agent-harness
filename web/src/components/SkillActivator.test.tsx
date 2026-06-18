@@ -112,6 +112,7 @@ describe("SkillActivator", () => {
       stage_index: 0,
       started_at: new Date().toISOString(),
       stages: [],
+      recent_runs: [],
     };
 
     render(
@@ -139,6 +140,7 @@ describe("SkillActivator", () => {
       stage_index: 0,
       started_at: new Date().toISOString(),
       stages: [],
+      recent_runs: [],
     };
 
     render(

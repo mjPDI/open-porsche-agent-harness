@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import json
+from dataclasses import dataclass, field
+from typing import Any
 
 import pytest_asyncio
 from conftest import FakeFunction, FakeToolCall
@@ -10,6 +13,7 @@ from src.tools import (
     ToolDefinition,
     _attach_context_handler,
     _search_context_handler,
+    _update_workflow_handler,
     execute_system_tool_call,
     get_litellm_tools,
     get_tool,
@@ -359,3 +363,171 @@ class TestAttachContextHandler:
         parsed = json.loads(result)
         assert parsed["attached"] == ["ci-31"]
         assert parsed["total_attached"] == 1
+
+
+# ---------------------------------------------------------------------------
+# update_workflow handler tests
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class FakeWorkflowThread:
+    """Minimal thread stub for workflow tool tests."""
+
+    id: str = "t-wf-test"
+    metadata: dict[str, Any] = field(default_factory=dict)
+    history: list[dict[str, Any]] = field(default_factory=list)
+    _store: Any = None
+    _subscribers: list[asyncio.Queue] = field(default_factory=list)
+
+    def subscribe(self) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue(maxsize=64)
+        self._subscribers.append(q)
+        return q
+
+    async def emit(self, event_type: str, data: Any = None) -> None:
+        event = {"type": event_type, "data": data}
+        for q in self._subscribers:
+            try:
+                q.put_nowait(event)
+            except asyncio.QueueFull:
+                pass
+
+
+class TestUpdateWorkflowHandler:
+    """Tests for the _update_workflow_handler tool function."""
+
+    async def test_returns_error_without_context(self):
+        result = await _update_workflow_handler(status="running")
+        parsed = json.loads(result)
+        assert "error" in parsed
+
+    async def test_returns_error_without_thread(self):
+        ctx = {"store": None, "thread_id": "t-1"}
+        result = await _update_workflow_handler(_context=ctx, status="running")
+        parsed = json.loads(result)
+        assert "error" in parsed
+
+    async def test_returns_error_without_active_workflow(self):
+        thread = FakeWorkflowThread()
+        ctx = {"store": None, "thread_id": "t-1", "thread": thread}
+        result = await _update_workflow_handler(_context=ctx, status="running")
+        parsed = json.loads(result)
+        assert "error" in parsed
+        assert "No active workflow" in parsed["error"]
+
+    async def test_presents_gate(self):
+        """Agent can present a gate and emit gate_reached SSE event."""
+        from src.skills import StageHistoryEntry, WorkflowState, set_workflow_state
+
+        thread = FakeWorkflowThread()
+        q = thread.subscribe()
+
+        # Set up active workflow
+        state = WorkflowState(
+            skill="standup-summarizer",
+            stage="summarize",
+            workflow_started_at="2026-06-18T00:00:00Z",
+            stage_history=[
+                StageHistoryEntry(
+                    name="summarize",
+                    status="running",
+                    started_at="2026-06-18T00:00:00Z",
+                ),
+            ],
+        )
+        set_workflow_state(thread, state)
+
+        ctx = {"store": None, "thread_id": thread.id, "thread": thread}
+        gate = {
+            "prompt": "Does this look correct?",
+            "options": [
+                {"label": "Looks good", "value": "approve", "next": "publish"},
+                {"label": "Cancel", "value": "cancel", "next": "done"},
+            ],
+        }
+
+        result = await _update_workflow_handler(_context=ctx, gate=gate)
+        parsed = json.loads(result)
+        assert parsed["action"] == "gate_presented"
+
+        # Verify SSE event
+        event = q.get_nowait()
+        assert event["type"] == "gate_reached"
+        assert event["data"]["gate"]["prompt"] == "Does this look correct?"
+
+    async def test_advances_to_new_stage(self):
+        """Agent can advance to a new stage and emit stage_advanced."""
+        from src.skills import (
+            StageHistoryEntry,
+            WorkflowState,
+            get_workflow_state,
+            set_workflow_state,
+        )
+
+        thread = FakeWorkflowThread()
+        q = thread.subscribe()
+
+        state = WorkflowState(
+            skill="standup-summarizer",
+            stage="summarize",
+            workflow_started_at="2026-06-18T00:00:00Z",
+            stage_history=[
+                StageHistoryEntry(
+                    name="summarize",
+                    status="running",
+                    started_at="2026-06-18T00:00:00Z",
+                ),
+            ],
+        )
+        set_workflow_state(thread, state)
+
+        ctx = {"store": None, "thread_id": thread.id, "thread": thread}
+        result = await _update_workflow_handler(
+            _context=ctx, stage="publish", summary="Summary complete"
+        )
+        parsed = json.loads(result)
+        assert parsed["action"] == "stage_advanced"
+        assert parsed["current_stage"] == "publish"
+
+        # Verify SSE event
+        event = q.get_nowait()
+        assert event["type"] == "stage_advanced"
+        assert event["data"]["from_stage"] == "summarize"
+        assert event["data"]["to_stage"] == "publish"
+
+        # Verify workflow state updated
+        new_state = get_workflow_state(thread)
+        assert new_state.stage == "publish"
+        assert new_state.stage_history[0].status == "completed"
+        assert new_state.stage_history[0].summary == "Summary complete"
+
+    async def test_marks_stage_completed(self):
+        """Agent can mark current stage as completed."""
+        from src.skills import StageHistoryEntry, WorkflowState, set_workflow_state
+
+        thread = FakeWorkflowThread()
+        q = thread.subscribe()
+
+        state = WorkflowState(
+            skill="my-skill",
+            stage="analyze",
+            workflow_started_at="2026-06-18T00:00:00Z",
+            stage_history=[
+                StageHistoryEntry(
+                    name="analyze", status="running", started_at="2026-06-18T00:00:00Z"
+                ),
+            ],
+        )
+        set_workflow_state(thread, state)
+
+        ctx = {"store": None, "thread_id": thread.id, "thread": thread}
+        result = await _update_workflow_handler(
+            _context=ctx, status="completed", summary="Analysis done"
+        )
+        parsed = json.loads(result)
+        assert parsed["action"] == "stage_completed"
+
+        event = q.get_nowait()
+        assert event["type"] == "stage_completed"
+        assert event["data"]["summary"] == "Analysis done"

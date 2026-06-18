@@ -83,6 +83,19 @@ CREATE VIRTUAL TABLE IF NOT EXISTS context_items_fts USING fts5(
     content='context_items',
     content_rowid='rowid'
 );
+
+CREATE TABLE IF NOT EXISTS skill_runs (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL,
+    skill TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'started',
+    stages TEXT,
+    started_at TEXT NOT NULL,
+    completed_at TEXT,
+    cancelled_at TEXT,
+    FOREIGN KEY (thread_id) REFERENCES threads(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_skill_runs_thread ON skill_runs(thread_id);
 """
 
 # Valid context item kinds. Validated in create_context_item() and
@@ -895,3 +908,107 @@ class MessageStore:
         ]
 
         return results, total_count
+
+    # ------------------------------------------------------------------
+    # Skill Runs
+    # ------------------------------------------------------------------
+
+    async def create_skill_run(
+        self, run_id: str, thread_id: str, skill: str, started_at: str, stages: str
+    ) -> None:
+        """Create a new skill run record when a skill is activated."""
+        assert self._db is not None
+        await self._db.execute(
+            "INSERT INTO skill_runs (id, thread_id, skill, status, stages, started_at) "
+            "VALUES (?, ?, ?, 'started', ?, ?)",
+            (run_id, thread_id, skill, stages, started_at),
+        )
+        await self._db.commit()
+
+    async def complete_skill_run(
+        self, run_id: str, completed_at: str, stages: str
+    ) -> None:
+        """Mark a skill run as completed with final stage state."""
+        assert self._db is not None
+        await self._db.execute(
+            "UPDATE skill_runs SET status = 'completed', completed_at = ?, stages = ? "
+            "WHERE id = ?",
+            (completed_at, stages, run_id),
+        )
+        await self._db.commit()
+
+    async def cancel_skill_run(
+        self, run_id: str, cancelled_at: str, stages: str
+    ) -> None:
+        """Mark a skill run as cancelled with current stage state."""
+        assert self._db is not None
+        await self._db.execute(
+            "UPDATE skill_runs SET status = 'cancelled', cancelled_at = ?, stages = ? "
+            "WHERE id = ?",
+            (cancelled_at, stages, run_id),
+        )
+        await self._db.commit()
+
+    async def get_skill_runs(
+        self, thread_id: str, limit: int | None = None
+    ) -> list[dict]:
+        """Get skill runs for a thread, newest first."""
+        assert self._db is not None
+        query = (
+            "SELECT id, thread_id, skill, status, stages, started_at, "
+            "completed_at, cancelled_at FROM skill_runs "
+            "WHERE thread_id = ? ORDER BY started_at DESC"
+        )
+        params: list[Any] = [thread_id]
+        if limit is not None:
+            query += " LIMIT ?"
+            params.append(limit)
+        cursor = await self._db.execute(query, params)
+        rows = await cursor.fetchall()
+        results = []
+        for row in rows:
+            stages_raw = row["stages"]
+            try:
+                stages_parsed = json.loads(stages_raw) if stages_raw else []
+            except (json.JSONDecodeError, TypeError):
+                stages_parsed = []
+            results.append(
+                {
+                    "id": row["id"],
+                    "thread_id": row["thread_id"],
+                    "skill": row["skill"],
+                    "status": row["status"],
+                    "stages": stages_parsed,
+                    "started_at": row["started_at"],
+                    "completed_at": row["completed_at"],
+                    "cancelled_at": row["cancelled_at"],
+                }
+            )
+        return results
+
+    async def get_skill_run(self, run_id: str) -> dict | None:
+        """Get a single skill run by ID."""
+        assert self._db is not None
+        cursor = await self._db.execute(
+            "SELECT id, thread_id, skill, status, stages, started_at, "
+            "completed_at, cancelled_at FROM skill_runs WHERE id = ?",
+            (run_id,),
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            return None
+        stages_raw = row["stages"]
+        try:
+            stages_parsed = json.loads(stages_raw) if stages_raw else []
+        except (json.JSONDecodeError, TypeError):
+            stages_parsed = []
+        return {
+            "id": row["id"],
+            "thread_id": row["thread_id"],
+            "skill": row["skill"],
+            "status": row["status"],
+            "stages": stages_parsed,
+            "started_at": row["started_at"],
+            "completed_at": row["completed_at"],
+            "cancelled_at": row["cancelled_at"],
+        }

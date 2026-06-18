@@ -303,6 +303,8 @@ async def _drain_queue(
                             # Check if the current stage has a gate
                             skill_def = skill_loader.get_skill(wf_state.skill)
                             has_gate = False
+                            stage_def = {}
+                            gate = []
                             if skill_def and skill_def.stages_config:
                                 stages = skill_def.stages_config.get("stages", {})
                                 stage_def = stages.get(wf_state.stage, {})
@@ -320,6 +322,42 @@ async def _drain_queue(
 
                             set_workflow_state(thread, wf_state)
                             await _persist_metadata(thread)
+
+                            # Emit SSE workflow events
+                            if has_gate:
+                                await thread.emit(
+                                    "gate_reached",
+                                    {
+                                        "stage": wf_state.stage,
+                                        "index": len(wf_state.stage_history) - 1,
+                                        "gate": {
+                                            "prompt": stage_def.get(
+                                                "gate_prompt",
+                                                f"Stage '{wf_state.stage}' is ready for review",
+                                            ),
+                                            "options": [
+                                                {
+                                                    "label": o.get("label", ""),
+                                                    "value": o.get("label", ""),
+                                                    "next": o.get("next", ""),
+                                                    "requires_input": o.get(
+                                                        "requires_input", False
+                                                    ),
+                                                }
+                                                for o in gate
+                                            ],
+                                        },
+                                    },
+                                )
+                            else:
+                                await thread.emit(
+                                    "stage_completed",
+                                    {
+                                        "stage": wf_state.stage,
+                                        "index": len(wf_state.stage_history) - 1,
+                                        "summary": current_entry.summary or "",
+                                    },
+                                )
 
                 logger.info(
                     "event_completed",

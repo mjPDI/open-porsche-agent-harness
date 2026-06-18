@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
+import type { GateOption, WorkflowPanelState, SkillRun } from "./types";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -22,6 +23,7 @@ interface UseThreadStreamResult {
   status: StreamStatus;
   activeTools: ToolActivity[];
   isConnected: boolean;
+  workflowPanel: WorkflowPanelState;
   seedMessages: (msgs: DisplayMessage[]) => void;
 }
 
@@ -39,6 +41,10 @@ export function useThreadStream(
   const [status, setStatus] = useState<StreamStatus>("idle");
   const [activeTools, setActiveTools] = useState<ToolActivity[]>([]);
   const [isConnected, setIsConnected] = useState(false);
+  const [workflowPanel, setWorkflowPanel] = useState<WorkflowPanelState>({
+    active: null,
+    recentRuns: [],
+  });
 
   // Track the in-progress assistant message id so we can append deltas
   const streamingMsgId = useRef<string | null>(null);
@@ -191,6 +197,198 @@ export function useThreadStream(
       streamingMsgId.current = null;
     });
 
+    // ── Workflow events ──
+
+    es.addEventListener("skill_activated", (e: MessageEvent) => {
+      try {
+        const data = JSON.parse(e.data) as {
+          skill: string;
+          initial_stage: string;
+          stages: string[];
+        };
+        setWorkflowPanel((prev) => ({
+          ...prev,
+          active: {
+            active: true,
+            skill: data.skill,
+            stages: data.stages.map((name) => ({
+              name,
+              status: name === data.initial_stage ? "running" : "pending",
+            })),
+            gate: undefined,
+          },
+        }));
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener("stage_completed", (e: MessageEvent) => {
+      try {
+        const data = JSON.parse(e.data) as {
+          stage: string;
+          index: number;
+          summary: string;
+        };
+        setWorkflowPanel((prev) => {
+          if (!prev.active) return prev;
+          return {
+            ...prev,
+            active: {
+              ...prev.active,
+              stages: prev.active.stages.map((s) =>
+                s.name === data.stage
+                  ? { ...s, status: "completed", summary: data.summary }
+                  : s,
+              ),
+            },
+          };
+        });
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener("gate_reached", (e: MessageEvent) => {
+      try {
+        const data = JSON.parse(e.data) as {
+          stage: string;
+          index: number;
+          gate: { prompt: string; options: GateOption[] };
+        };
+        setWorkflowPanel((prev) => {
+          if (!prev.active) return prev;
+          return {
+            ...prev,
+            active: {
+              ...prev.active,
+              stages: prev.active.stages.map((s) =>
+                s.name === data.stage ? { ...s, status: "at_gate" } : s,
+              ),
+              gate: {
+                stage: data.stage,
+                prompt: data.gate.prompt,
+                options: data.gate.options,
+              },
+            },
+          };
+        });
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener("stage_advanced", (e: MessageEvent) => {
+      try {
+        const data = JSON.parse(e.data) as {
+          from_stage: string;
+          to_stage: string;
+          index: number;
+        };
+        setWorkflowPanel((prev) => {
+          if (!prev.active) return prev;
+          // Check if to_stage already exists in our list
+          const hasToStage = prev.active.stages.some(
+            (s) => s.name === data.to_stage,
+          );
+          const updatedStages = prev.active.stages.map((s) => {
+            if (s.name === data.from_stage)
+              return { ...s, status: "completed" };
+            if (s.name === data.to_stage) return { ...s, status: "running" };
+            return s;
+          });
+          // If the new stage wasn't in the list, add it
+          if (!hasToStage) {
+            updatedStages.push({ name: data.to_stage, status: "running" });
+          }
+          return {
+            ...prev,
+            active: {
+              ...prev.active,
+              stages: updatedStages,
+              gate: undefined,
+            },
+          };
+        });
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener("stage_updated", (e: MessageEvent) => {
+      try {
+        const data = JSON.parse(e.data) as {
+          stage: string;
+          index: number;
+          status: string;
+        };
+        setWorkflowPanel((prev) => {
+          if (!prev.active) return prev;
+          return {
+            ...prev,
+            active: {
+              ...prev.active,
+              stages: prev.active.stages.map((s) =>
+                s.name === data.stage ? { ...s, status: data.status } : s,
+              ),
+            },
+          };
+        });
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener("skill_completed", (e: MessageEvent) => {
+      try {
+        JSON.parse(e.data); // validate
+        setWorkflowPanel((prev) => {
+          const completedRun: SkillRun | null = prev.active
+            ? {
+                id: `run_${Date.now()}`,
+                skill: prev.active.skill ?? "unknown",
+                status: "completed",
+                stages: prev.active.stages,
+                started_at: new Date().toISOString(),
+                completed_at: new Date().toISOString(),
+                cancelled_at: null,
+              }
+            : null;
+          const recentRuns = completedRun
+            ? [completedRun, ...prev.recentRuns].slice(0, 4)
+            : prev.recentRuns;
+          return { active: null, recentRuns };
+        });
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener("skill_cancelled", (e: MessageEvent) => {
+      try {
+        JSON.parse(e.data); // validate
+        setWorkflowPanel((prev) => {
+          const cancelledRun: SkillRun | null = prev.active
+            ? {
+                id: `run_${Date.now()}`,
+                skill: prev.active.skill ?? "unknown",
+                status: "cancelled",
+                stages: prev.active.stages,
+                started_at: new Date().toISOString(),
+                completed_at: null,
+                cancelled_at: new Date().toISOString(),
+              }
+            : null;
+          const recentRuns = cancelledRun
+            ? [cancelledRun, ...prev.recentRuns].slice(0, 4)
+            : prev.recentRuns;
+          return { active: null, recentRuns };
+        });
+      } catch {
+        // ignore
+      }
+    });
+
     // ── error ──
     es.addEventListener("error", (e: MessageEvent) => {
       // Server-sent error event (not the same as the EventSource onerror)
@@ -210,5 +408,12 @@ export function useThreadStream(
     };
   }, [threadId]);
 
-  return { messages, status, activeTools, isConnected, seedMessages };
+  return {
+    messages,
+    status,
+    activeTools,
+    isConnected,
+    workflowPanel,
+    seedMessages,
+  };
 }

@@ -343,9 +343,18 @@ async def run_event(
             {"role": "system", "content": system_prompt},
             *thread.history,
         ]
-        # Inject ephemeral pre_user_content before the last user message in the LLM call
-        if ephemeral_prefix:
-            messages.insert(-1, {"role": "user", "content": ephemeral_prefix})
+        # Inject ephemeral pre_user_content only on the first step.
+        # On subsequent iterations (tool-call loops), the prefix was already
+        # seen by the LLM and re-injecting it can break the required
+        # assistant(tool_calls) → tool_result message ordering.
+        if ephemeral_prefix and step == 0:
+            # Find the last user message index to insert before it
+            insert_idx = len(messages) - 1
+            for i in range(len(messages) - 1, -1, -1):
+                if messages[i].get("role") == "user":
+                    insert_idx = i
+                    break
+            messages.insert(insert_idx, {"role": "user", "content": ephemeral_prefix})
 
         kwargs: dict[str, Any] = {"model": model, "messages": messages}
         if api_base:
@@ -485,7 +494,11 @@ async def run_event(
             )
 
         # Build tool context for handlers that need store/thread access
-        tool_context = {"store": store, "thread_id": thread.id} if store else None
+        tool_context = {
+            "store": store,
+            "thread_id": thread.id,
+            "thread": thread,
+        }
 
         # Emit tool_calling status
         if use_streaming:

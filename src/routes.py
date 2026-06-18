@@ -10,6 +10,7 @@ activating/deactivating skills on threads.
 
 from __future__ import annotations
 
+import json
 import re
 
 from fastapi import APIRouter, HTTPException, Request
@@ -25,6 +26,7 @@ from .events import (
 )
 from .skills import (
     StageHistoryEntry,
+    _now_iso,
     activate_skill,
     advance_stage,
     clear_workflow_state,
@@ -137,6 +139,18 @@ class StageDetail(BaseModel):
     gate: GateInfo | None = None
 
 
+class SkillRunSummary(BaseModel):
+    """Summary of a completed or cancelled skill run."""
+
+    id: str
+    skill: str
+    status: str
+    stages: list[StageDetail]
+    started_at: str
+    completed_at: str | None = None
+    cancelled_at: str | None = None
+
+
 class WorkflowResponse(BaseModel):
     """Response shape for ``GET /threads/{id}/workflow``."""
 
@@ -146,6 +160,7 @@ class WorkflowResponse(BaseModel):
     stage_index: int | None = None
     started_at: str | None = None
     stages: list[StageDetail] = []
+    recent_runs: list[SkillRunSummary] = []
 
 
 class SkillCancelledResponse(BaseModel):
@@ -153,6 +168,13 @@ class SkillCancelledResponse(BaseModel):
 
     thread_id: str
     cancelled: bool
+
+
+class SkillCompletedResponse(BaseModel):
+    """Response for ``POST /threads/{id}/skill/complete``."""
+
+    thread_id: str
+    completed: bool
 
 
 # --- Routes ---
@@ -191,17 +213,62 @@ async def create_thread_with_message(body: CreateThreadBody, request: Request):
     return ThreadResponse(thread_id=thread_id)
 
 
+# Matches a /slash-command token that is either at the start of the string
+# or preceded by whitespace, followed by a non-space word.
+_SLASH_RE = re.compile(r"(?:^|(?<=\s))/([a-zA-Z0-9_-]+)")
+
+
 @router.post("/{thread_id}/message", response_model=ThreadResponse)
 async def send_message(thread_id: str, body: MessageBody, request: Request):
-    """Send a message to an existing thread."""
+    """Send a message to an existing thread.
+
+    If content contains a ``/skill-name`` token (at the start or after
+    whitespace) that matches a known skill, the skill is activated and the
+    token is stripped from the message.  The remaining text is sent as the
+    user's message so the agent receives the full natural-language intent.
+    """
     manager = request.app.state.thread_manager
-    event = MessageEvent(body.content, context_ids=body.context_ids)
-    try:
+    skill_loader = request.app.state.skill_loader
+
+    # Detect slash command anywhere in the message
+    skill_name: str | None = None
+    match = _SLASH_RE.search(body.content)
+    if match:
+        candidate = match.group(1)
+        # Only treat it as a command if it resolves to a real skill
+        if skill_loader.get_skill(candidate) is not None:
+            skill_name = candidate
+
+    if skill_name:
+        thread = await _get_thread_or_404(request, thread_id)
+        try:
+            await activate_skill(thread, skill_name, skill_loader)
+        except ValueError:
+            raise HTTPException(
+                status_code=404, detail=f"Skill '{skill_name}' not found"
+            )
+        except RuntimeError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+
+        # Strip the /skill-name token; keep the rest as the user's message
+        user_message = _SLASH_RE.sub("", body.content, count=1).strip()
+        trigger_content = user_message or f"Skill activated: {skill_name}"
+        event = MessageEvent(trigger_content, context_ids=body.context_ids)
         await manager.push_event(
             event, thread_id=thread_id, channel_type=ChannelType.HTTP_API
         )
-    except KeyError:
-        raise HTTPException(status_code=404, detail=f"Thread '{thread_id}' not found")
+    else:
+        # Normal message flow (unchanged)
+        event = MessageEvent(body.content, context_ids=body.context_ids)
+        try:
+            await manager.push_event(
+                event, thread_id=thread_id, channel_type=ChannelType.HTTP_API
+            )
+        except KeyError:
+            raise HTTPException(
+                status_code=404, detail=f"Thread '{thread_id}' not found"
+            )
+
     return ThreadResponse(thread_id=thread_id)
 
 
@@ -423,10 +490,17 @@ async def _get_thread_or_404(request: Request, thread_id: str):
     return thread
 
 
-def _build_workflow_response(thread, skill_loader, workflow_state) -> WorkflowResponse:
+def _build_workflow_response(
+    thread,
+    skill_loader,
+    workflow_state,
+    recent_runs: list[SkillRunSummary] | None = None,
+) -> WorkflowResponse:
     """Assemble a :class:`WorkflowResponse` from runtime workflow state."""
+    if recent_runs is None:
+        recent_runs = []
     if workflow_state is None:
-        return WorkflowResponse(active=False)
+        return WorkflowResponse(active=False, recent_runs=recent_runs)
 
     skill_name = workflow_state.skill
     current_stage = workflow_state.stage
@@ -507,6 +581,7 @@ def _build_workflow_response(thread, skill_loader, workflow_state) -> WorkflowRe
         stage_index=current_index,
         started_at=started_at,
         stages=stage_details,
+        recent_runs=recent_runs,
     )
 
 
@@ -519,8 +594,38 @@ async def get_workflow(thread_id: str, request: Request):
     """
     thread = await _get_thread_or_404(request, thread_id)
     skill_loader = request.app.state.skill_loader
+    manager = request.app.state.thread_manager
     ws = get_workflow_state(thread)
-    return _build_workflow_response(thread, skill_loader, ws)
+
+    # Fetch recent completed/cancelled runs
+    recent_runs: list[SkillRunSummary] = []
+    if manager.store:
+        raw_runs = await manager.store.get_skill_runs(thread_id, limit=4)
+        for run in raw_runs:
+            if run["status"] in ("completed", "cancelled"):
+                stages = [
+                    StageDetail(
+                        name=s.get("name", ""),
+                        status=s.get("status", "pending"),
+                        started_at=s.get("started_at"),
+                        completed_at=s.get("completed_at"),
+                        summary=s.get("summary"),
+                    )
+                    for s in run["stages"]
+                ]
+                recent_runs.append(
+                    SkillRunSummary(
+                        id=run["id"],
+                        skill=run["skill"],
+                        status=run["status"],
+                        stages=stages,
+                        started_at=run["started_at"],
+                        completed_at=run.get("completed_at"),
+                        cancelled_at=run.get("cancelled_at"),
+                    )
+                )
+
+    return _build_workflow_response(thread, skill_loader, ws, recent_runs=recent_runs)
 
 
 @router.post("/{thread_id}/gate", response_model=WorkflowResponse)
@@ -558,7 +663,44 @@ async def respond_to_gate(thread_id: str, body: GateBody, request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    if result != "done":
+    if result == "cancelled":
+        # User chose a cancel-like gate option (e.g. "❌ Cancel" → done).
+        # Persist as cancelled, notify the agent.
+        now = _now_iso()
+        run_id = ws.run_id if ws else None
+        skill_name = ws.skill if ws else "unknown"
+
+        if manager.store and run_id:
+            stages_json = json.dumps([e.to_dict() for e in ws.stage_history])
+            await manager.store.cancel_skill_run(run_id, now, stages_json)
+
+        # Inject cancellation message so the agent knows
+        cancel_msg = (
+            f'[SYSTEM] The user cancelled the skill "{skill_name}" '
+            "via a gate option. Do NOT continue working on this skill "
+            "or reference its stages. Respond normally to future messages "
+            "unless the user explicitly asks to resume or start a new skill."
+        )
+        await thread.add_message("user", cancel_msg)
+
+        # Trigger agent acknowledgement
+        ack_event = MessageEvent(
+            f'Skill "{skill_name}" has been cancelled. How can I help you next?'
+        )
+        await manager.push_event(
+            ack_event, thread_id=thread_id, channel_type=ChannelType.HTTP_API
+        )
+
+    elif result == "done":
+        # Workflow completed successfully via gate.
+        now = _now_iso()
+        run_id = ws.run_id if ws else None
+
+        if manager.store and run_id:
+            stages_json = json.dumps([e.to_dict() for e in ws.stage_history])
+            await manager.store.complete_skill_run(run_id, now, stages_json)
+
+    else:
         # Enqueue a synthetic event to trigger the next stage
         content = body.message if body.message else f"Gate response: {body.option}"
         trigger = MessageEvent(content)
@@ -599,6 +741,60 @@ async def activate_skill_on_thread(
     return _build_workflow_response(thread, skill_loader, ws)
 
 
+@router.post("/{thread_id}/skill/complete", response_model=SkillCompletedResponse)
+async def complete_skill_on_thread(thread_id: str, request: Request):
+    """User confirms the active skill is complete."""
+    thread = await _get_thread_or_404(request, thread_id)
+
+    if not is_skill_active(thread):
+        raise HTTPException(status_code=400, detail="No skill is active on this thread")
+
+    state = get_workflow_state(thread)
+    skill_name = thread.metadata.get("workflow_skill", "unknown")
+    now = _now_iso()
+
+    # Persist the completed run
+    manager = request.app.state.thread_manager
+    if manager.store and state and state.run_id:
+        stages_json = json.dumps([e.to_dict() for e in state.stage_history])
+        await manager.store.complete_skill_run(state.run_id, now, stages_json)
+
+    # Clear workflow state
+    clear_workflow_state(thread)
+
+    # Emit SSE event
+    await thread.emit(
+        "skill_completed",
+        {
+            "skill": skill_name,
+            "run_id": state.run_id if state else None,
+            "stages_completed": len(
+                [
+                    e
+                    for e in (state.stage_history if state else [])
+                    if e.status == "completed"
+                ]
+            ),
+        },
+    )
+
+    # Persist metadata
+    if manager.store:
+        await manager.store.update_thread_metadata(thread.id, thread.metadata)
+
+    return SkillCompletedResponse(thread_id=thread_id, completed=True)
+
+
+@router.get("/{thread_id}/skill-runs")
+async def get_skill_runs(thread_id: str, request: Request, limit: int | None = None):
+    """Get skill run history for a thread."""
+    manager = request.app.state.thread_manager
+    if not manager.store:
+        return {"runs": []}
+    runs = await manager.store.get_skill_runs(thread_id, limit=limit)
+    return {"runs": runs}
+
+
 @router.delete(
     "/{thread_id}/skill",
     response_model=SkillCancelledResponse,
@@ -610,12 +806,44 @@ async def deactivate_skill_on_thread(thread_id: str, request: Request):
     if not is_skill_active(thread):
         raise HTTPException(status_code=400, detail="No skill is active on this thread")
 
+    skill_name = thread.metadata.get("workflow_skill", "unknown")
+    state = get_workflow_state(thread)
+    now = _now_iso()
+
     clear_workflow_state(thread)
 
-    # Persist metadata
+    # Persist cancelled run
     manager = request.app.state.thread_manager
+    if manager.store and state and state.run_id:
+        stages_json = json.dumps([e.to_dict() for e in state.stage_history])
+        await manager.store.cancel_skill_run(state.run_id, now, stages_json)
+
+    # Emit SSE event
+    await thread.emit("skill_cancelled", {"skill": skill_name})
+
+    # Persist metadata
     if manager.store:
         await manager.store.update_thread_metadata(thread.id, thread.metadata)
+
+    # Inject a cancellation message into the conversation so the agent
+    # knows the user deliberately stopped the skill.  This shows up in
+    # history on the next invocation.
+    cancel_msg = (
+        f'[SYSTEM] The user cancelled the skill "{skill_name}". '
+        "Do NOT continue working on this skill or reference its stages. "
+        "Respond normally to future messages unless the user explicitly "
+        "asks to resume or start a new skill."
+    )
+    await thread.add_message("user", cancel_msg)
+
+    # Push a synthetic event so the agent can acknowledge the cancellation
+    # in the chat (gives user visible confirmation).
+    ack_event = MessageEvent(
+        f'Skill "{skill_name}" has been cancelled. How can I help you next?'
+    )
+    await manager.push_event(
+        ack_event, thread_id=thread_id, channel_type=ChannelType.HTTP_API
+    )
 
     return SkillCancelledResponse(thread_id=thread_id, cancelled=True)
 
@@ -625,14 +853,25 @@ async def delete_thread(thread_id: str, request: Request):
     """Remove a thread from the in-memory registry, cancel its drain task,
     and delete it from the persistent store."""
     manager = request.app.state.thread_manager
-    if thread_id not in manager._threads:
-        raise HTTPException(status_code=404, detail=f"Thread '{thread_id}' not found")
-    thread = manager._threads[thread_id]
-    if thread._task:
-        thread._task.cancel()
-    del manager._threads[thread_id]
+
+    # Clean up in-memory thread if present
+    thread = manager._threads.get(thread_id)
+    if thread:
+        if thread._task:
+            thread._task.cancel()
+        del manager._threads[thread_id]
+
+    # Always attempt to delete from the persistent store
     if manager.store:
+        # Check existence before deleting (store.delete_thread is idempotent)
+        row = await manager.store.get_thread(thread_id)
+        if row is None and thread is None:
+            raise HTTPException(
+                status_code=404, detail=f"Thread '{thread_id}' not found"
+            )
         await manager.store.delete_thread(thread_id)
+    elif thread is None:
+        raise HTTPException(status_code=404, detail=f"Thread '{thread_id}' not found")
 
 
 # --- Hooks router ---
