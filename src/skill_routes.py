@@ -1,6 +1,6 @@
 """Skill discovery API endpoints.
 
-Scans the ``.agents/skills/`` directory for skill definitions (SKILL.md
+Scans the ``agent_skills/`` directory for skill definitions
 with YAML frontmatter) and loose markdown files, exposing them as a
 read-only REST API.
 """
@@ -17,7 +17,7 @@ from .config import PROJECT_ROOT
 
 router = APIRouter(prefix="/skills", tags=["skills"])
 
-SKILLS_DIR = PROJECT_ROOT / ".agents" / "skills"
+SKILLS_DIR = PROJECT_ROOT / "agent_skills"
 
 
 # --- Response models ---

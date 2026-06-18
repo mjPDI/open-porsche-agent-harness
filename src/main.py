@@ -52,9 +52,7 @@ MODEL_PREFERENCE = [
 
 # Auto-generated at startup so developers can see which models the running
 # copilot-api instance actually exposes, without hitting the API themselves.
-MODELS_DOC_PATH = (
-    Path(__file__).resolve().parent.parent / ".agents" / "docs" / "COPILOT_MODELS.md"
-)
+MODELS_DOC_PATH = Path(__file__).resolve().parent.parent / "docs" / "COPILOT_MODELS.md"
 
 
 async def _wait_for_copilot(base_url: str, timeout: int) -> None:

@@ -147,8 +147,7 @@ def skill_with_delegated_stage(skill_without_stages) -> SkillDefinition:
 class TestSkillLoaderInit:
     def test_default_skills_dir(self):
         loader = SkillLoader()
-        assert loader._skills_dir.name == "skills"
-        assert loader._skills_dir.parent.name == ".agents"
+        assert loader._skills_dir.name == "agent_skills"
 
     def test_custom_skills_dir(self, tmp_path):
         loader = SkillLoader(tmp_path)

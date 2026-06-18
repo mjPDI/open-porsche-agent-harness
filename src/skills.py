@@ -1,7 +1,7 @@
 """
 Workflow stage machine — core module.
 
-Loads skill definitions from ``.agents/skills/``, manages workflow state
+Loads skill definitions from ``agent_skills/``, manages workflow state
 in ``thread.metadata``, advances stages through gates, and builds LLM
 prompts for the current stage.
 
@@ -29,7 +29,7 @@ from .config import PROJECT_ROOT
 
 log = structlog.get_logger()
 
-SKILLS_DIR = PROJECT_ROOT / ".agents" / "skills"
+SKILLS_DIR = PROJECT_ROOT / "agent_skills"
 
 # Metadata key prefix — avoids collisions with other metadata like mcp_servers.
 _META_SKILL = "workflow_skill"
@@ -128,7 +128,7 @@ def _parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
 
 
 class SkillLoader:
-    """Loads and caches skill definitions from ``.agents/skills/``."""
+    """Loads and caches skill definitions from ``agent_skills/``."""
 
     def __init__(self, skills_dir: Path | None = None) -> None:
         self._skills_dir = skills_dir or SKILLS_DIR
