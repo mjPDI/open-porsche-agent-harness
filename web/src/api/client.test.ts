@@ -169,7 +169,7 @@ describe("API client", () => {
     await submitGate("thread-1", { option: "approve" });
 
     expect(fetch).toHaveBeenCalledWith(
-      expect.stringContaining("/threads/thread-1/gate"),
+      expect.stringContaining("/threads/thread-1/advance"),
       expect.objectContaining({ method: "POST" }),
     );
   });

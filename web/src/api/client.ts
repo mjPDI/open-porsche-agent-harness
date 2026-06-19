@@ -98,11 +98,11 @@ export function getWorkflow(threadId: string): Promise<WorkflowResponse> {
   return request<WorkflowResponse>(`/threads/${threadId}/workflow`);
 }
 
-export function submitGate(
+export async function submitGate(
   threadId: string,
   body: { option: string; message?: string },
 ): Promise<WorkflowResponse> {
-  return request<WorkflowResponse>(`/threads/${threadId}/gate`, {
+  return request<WorkflowResponse>(`/threads/${threadId}/advance`, {
     method: "POST",
     body: JSON.stringify(body),
   });
@@ -128,13 +128,15 @@ export function deactivateSkill(
   });
 }
 
-export function completeSkill(
+export async function completeSkill(
   threadId: string,
+  body?: { approved?: boolean; feedback?: string },
 ): Promise<SkillCompletedResponse> {
   return request<SkillCompletedResponse>(
     `/threads/${threadId}/skill/complete`,
     {
       method: "POST",
+      body: body ? JSON.stringify(body) : undefined,
     },
   );
 }

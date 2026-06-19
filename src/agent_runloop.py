@@ -268,6 +268,7 @@ async def run_event(
     system_prompt_override: str | None = None,  # Skill prompt from skills.py
     pre_user_content: str | None = None,  # Stage directive injected before user msg
     store: Any = None,  # MessageStore — passed through to tool handlers
+    skill_loader: Any = None,  # SkillLoader — passed through to tool handlers
     stream: bool = True,  # Use streaming mode (emit deltas to event bus)
 ) -> RunResult:
     """Process a single event through the full invocation loop.
@@ -498,6 +499,7 @@ async def run_event(
             "store": store,
             "thread_id": thread.id,
             "thread": thread,
+            "skill_loader": skill_loader,
         }
 
         # Emit tool_calling status

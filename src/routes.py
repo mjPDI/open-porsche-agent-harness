@@ -25,14 +25,14 @@ from .events import (
     SystemAlertEvent,
 )
 from .skills import (
-    StageHistoryEntry,
+    TraversalEntry,
     _now_iso,
     activate_skill,
-    advance_stage,
     clear_workflow_state,
-    derive_happy_path,
+    complete_skill,
     get_workflow_state,
     is_skill_active,
+    traverse_edge,
 )
 
 router = APIRouter(prefix="/threads", tags=["threads"])
@@ -112,31 +112,23 @@ class ThreadDetail(BaseModel):
 # --- Workflow response models ---
 
 
-class GateOption(BaseModel):
-    """A single option presented at a workflow gate."""
+class EdgeOption(BaseModel):
+    """A single edge option presented at a review checkpoint."""
 
     label: str
-    value: str
-    next: str
-    requires_input: bool = False
+    to: str
+    node_type: str = "system"
 
 
-class GateInfo(BaseModel):
-    """Gate details attached to a stage that is awaiting user action."""
+class TraversalDetail(BaseModel):
+    """One entry in the workflow traversal history."""
 
-    prompt: str
-    options: list[GateOption]
-
-
-class StageDetail(BaseModel):
-    """One stage in the linearised workflow progress list."""
-
-    name: str
-    status: str
+    node: str
+    status: str  # "pending" | "in_progress" | "in_review" | "completed"
     started_at: str | None = None
     completed_at: str | None = None
     summary: str | None = None
-    gate: GateInfo | None = None
+    visit: int = 1
 
 
 class SkillRunSummary(BaseModel):
@@ -145,36 +137,47 @@ class SkillRunSummary(BaseModel):
     id: str
     skill: str
     status: str
-    stages: list[StageDetail]
+    traversal: list[TraversalDetail] = []
     started_at: str
     completed_at: str | None = None
     cancelled_at: str | None = None
+    feedback: str | None = None
 
 
 class WorkflowResponse(BaseModel):
-    """Response shape for ``GET /threads/{id}/workflow``."""
+    """Response shape for GET /threads/{id}/workflow."""
 
     active: bool
     skill: str | None = None
-    stage: str | None = None
-    stage_index: int | None = None
+    current_node: str | None = None
+    happy_path: list[str] = []
     started_at: str | None = None
-    stages: list[StageDetail] = []
+    traversal: list[TraversalDetail] = []
+    edges: list[EdgeOption] = []  # outgoing edges from current node
+    is_terminal: bool = False
     recent_runs: list[SkillRunSummary] = []
 
 
 class SkillCancelledResponse(BaseModel):
-    """Response for ``DELETE /threads/{id}/skill``."""
+    """Response for DELETE /threads/{id}/skill."""
 
     thread_id: str
     cancelled: bool
 
 
+class SkillCompleteBody(BaseModel):
+    """Body for POST /threads/{id}/skill/complete."""
+
+    approved: bool = True
+    feedback: str | None = None
+
+
 class SkillCompletedResponse(BaseModel):
-    """Response for ``POST /threads/{id}/skill/complete``."""
+    """Response for POST /threads/{id}/skill/complete."""
 
     thread_id: str
     completed: bool
+    approved: bool = True
 
 
 # --- Routes ---
@@ -464,21 +467,6 @@ async def get_thread(thread_id: str, request: Request):
 # --- Workflow / Skill endpoints ---
 
 
-def _requires_input(label: str) -> bool:
-    """Heuristic: does this gate option expect free-text input?"""
-    lowered = label.lower()
-    return bool(re.search(r"modify|edit|change|✏️", lowered))
-
-
-def _derive_gate_value(gate_entry: dict) -> str:
-    """Derive a machine-readable value for a gate option.
-
-    Uses the ``next`` field from stages.yaml as the value since it is
-    already a unique, machine-readable identifier.
-    """
-    return gate_entry.get("next", "")
-
-
 async def _get_thread_or_404(request: Request, thread_id: str):
     """Return the in-memory Thread, loading from the store if needed."""
     manager = request.app.state.thread_manager
@@ -496,91 +484,83 @@ def _build_workflow_response(
     workflow_state,
     recent_runs: list[SkillRunSummary] | None = None,
 ) -> WorkflowResponse:
-    """Assemble a :class:`WorkflowResponse` from runtime workflow state."""
+    """Assemble a WorkflowResponse from runtime workflow state."""
     if recent_runs is None:
         recent_runs = []
     if workflow_state is None:
         return WorkflowResponse(active=False, recent_runs=recent_runs)
 
     skill_name = workflow_state.skill
-    current_stage = workflow_state.stage
+    current_node = workflow_state.node
     started_at = workflow_state.workflow_started_at
 
-    # Load the stages config from the skill
+    # Load the graph from the skill
     skill_data = skill_loader.get_skill(skill_name)
-    stages_config = (skill_data.stages_config if skill_data else None) or {}
+    graph = skill_data.graph if skill_data else None
 
-    # Derive the linear happy path
-    happy_path = derive_happy_path(stages_config)
+    # Happy path
+    happy_path = graph.happy_path if graph else [current_node]
 
-    # The individual stage definitions live under the "stages" key.
-    stages_defs = stages_config.get("stages", {})
-
-    # Build a lookup of completed/in-progress stages from history
-    history_map: dict[str, StageHistoryEntry] = {}
-    for entry in workflow_state.stage_history:
-        history_map[entry.name] = entry
-
-    stage_details: list[StageDetail] = []
-    current_index: int | None = None
-
-    for idx, stage_name in enumerate(happy_path):
-        history_entry = history_map.get(stage_name)
-        stage_cfg = stages_defs.get(stage_name, {})
-
-        # Determine status
-        if history_entry is not None:
-            status = history_entry.status
-            s_started = history_entry.started_at
-            s_completed = history_entry.completed_at
-            s_summary = history_entry.summary
-        else:
-            status = "pending"
-            s_started = None
-            s_completed = None
-            s_summary = None
-
-        # Gate info — only include for the *current* stage when at_gate
-        gate_info: GateInfo | None = None
-        if stage_name == current_stage and status == "at_gate":
-            gate_entries = stage_cfg.get("gate", [])
-            if gate_entries:
-                options = []
-                for entry in gate_entries:
-                    options.append(
-                        GateOption(
-                            label=entry.get("label", ""),
-                            value=_derive_gate_value(entry),
-                            next=entry.get("next", ""),
-                            requires_input=_requires_input(entry.get("label", "")),
-                        )
-                    )
-                # Build prompt from the stage directive (first line of the
-                # gate presentation) — fallback to a generic prompt.
-                prompt = stage_cfg.get("prompt", "Choose an option to continue.")
-                gate_info = GateInfo(prompt=prompt, options=options)
-
-        if stage_name == current_stage:
-            current_index = idx
-
-        stage_details.append(
-            StageDetail(
-                name=stage_name,
-                status=status,
-                started_at=s_started,
-                completed_at=s_completed,
-                summary=s_summary,
-                gate=gate_info,
-            )
+    # Build traversal details
+    traversal = [
+        TraversalDetail(
+            node=e.node,
+            status=e.status,
+            started_at=e.started_at,
+            completed_at=e.completed_at,
+            summary=e.summary,
+            visit=e.visit,
         )
+        for e in workflow_state.traversal
+    ]
+
+    # Outgoing edges from current node
+    edges: list[EdgeOption] = []
+    is_terminal = False
+    if graph:
+        outgoing = graph.outgoing_edges(current_node)
+        edges = [
+            EdgeOption(
+                label=e.label, to=e.to_node, node_type=graph.node_type(e.to_node)
+            )
+            for e in outgoing
+        ]
+        # is_terminal: check if this is the final node and in the right
+        # status to show the terminal review UI.
+        current_entry = workflow_state.current_entry
+        is_final = graph.is_final_node(current_node)
+        if is_final and current_entry is not None:
+            # Distinguish between 'done' as a real node vs sentinel.
+            done_is_real = "done" in graph.nodes
+            current_type = graph.node_type(current_node)
+
+            if done_is_real and current_node != "done":
+                # 'done' is a real node but we're not on it yet —
+                # user still needs to advance via edges, not terminal.
+                is_terminal = False
+            elif current_type == "user":
+                # User node (either the real 'done' node, or a user node
+                # with no outgoing edges): terminal when in_progress.
+                is_terminal = current_entry.status == "in_progress"
+            else:
+                # System node whose only edge goes to 'done' sentinel:
+                # terminal when in_review (agent finished work).
+                is_terminal = current_entry.status == "in_review"
+
+        # When terminal, clear edges — the frontend shows the
+        # satisfactory/not UI instead of edge buttons.
+        if is_terminal:
+            edges = []
 
     return WorkflowResponse(
         active=True,
         skill=skill_name,
-        stage=current_stage,
-        stage_index=current_index,
+        current_node=current_node,
+        happy_path=happy_path,
         started_at=started_at,
-        stages=stage_details,
+        traversal=traversal,
+        edges=edges,
+        is_terminal=is_terminal,
         recent_runs=recent_runs,
     )
 
@@ -602,38 +582,39 @@ async def get_workflow(thread_id: str, request: Request):
     if manager.store:
         raw_runs = await manager.store.get_skill_runs(thread_id, limit=4)
         for run in raw_runs:
-            if run["status"] in ("completed", "cancelled"):
-                stages = [
-                    StageDetail(
-                        name=s.get("name", ""),
-                        status=s.get("status", "pending"),
-                        started_at=s.get("started_at"),
-                        completed_at=s.get("completed_at"),
-                        summary=s.get("summary"),
+            if run["status"] in ("completed", "cancelled", "completed_with_issues"):
+                traversal_details = [
+                    TraversalDetail(
+                        node=t.get("node", t.get("name", "")),
+                        status=t.get("status", "pending"),
+                        started_at=t.get("started_at"),
+                        completed_at=t.get("completed_at"),
+                        summary=t.get("summary"),
+                        visit=t.get("visit", 1),
                     )
-                    for s in run["stages"]
+                    for t in run.get("stages", run.get("traversal", []))
                 ]
                 recent_runs.append(
                     SkillRunSummary(
                         id=run["id"],
                         skill=run["skill"],
                         status=run["status"],
-                        stages=stages,
+                        traversal=traversal_details,
                         started_at=run["started_at"],
                         completed_at=run.get("completed_at"),
                         cancelled_at=run.get("cancelled_at"),
+                        feedback=run.get("feedback"),
                     )
                 )
 
     return _build_workflow_response(thread, skill_loader, ws, recent_runs=recent_runs)
 
 
-@router.post("/{thread_id}/gate", response_model=WorkflowResponse)
-async def respond_to_gate(thread_id: str, body: GateBody, request: Request):
-    """Submit a gate response to advance the workflow.
+@router.post("/{thread_id}/advance", response_model=WorkflowResponse)
+async def advance_workflow(thread_id: str, body: GateBody, request: Request):
+    """Traverse an edge from the current node.
 
-    The ``option`` value corresponds to the ``value`` field of a gate
-    option (which equals the target stage's ``next`` key in stages.yaml).
+    The ``option`` value is the edge label the user selected.
     """
     thread = await _get_thread_or_404(request, thread_id)
     skill_loader = request.app.state.skill_loader
@@ -642,75 +623,41 @@ async def respond_to_gate(thread_id: str, body: GateBody, request: Request):
     if not is_skill_active(thread):
         raise HTTPException(status_code=400, detail="No skill is active on this thread")
 
-    # Verify the current stage has a gate
-    ws = get_workflow_state(thread)
-    if ws is None:
-        raise HTTPException(status_code=400, detail="No skill is active on this thread")
-
-    skill_data = skill_loader.get_skill(ws.skill)
-    stages_config = (skill_data.stages_config if skill_data else None) or {}
-    stages = stages_config.get("stages", {})
-    current_cfg = stages.get(ws.stage, {})
-    gate_entries = current_cfg.get("gate", [])
-    if not gate_entries:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Stage '{ws.stage}' does not have a gate (stage is still running)",
-        )
-
     try:
-        result = await advance_stage(thread, body.option, body.message, skill_loader)
+        result = await traverse_edge(thread, body.option, skill_loader)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    if result == "cancelled":
-        # User chose a cancel-like gate option (e.g. "❌ Cancel" → done).
-        # Persist as cancelled, notify the agent.
-        now = _now_iso()
-        run_id = ws.run_id if ws else None
-        skill_name = ws.skill if ws else "unknown"
-
-        if manager.store and run_id:
-            stages_json = json.dumps([e.to_dict() for e in ws.stage_history])
-            await manager.store.cancel_skill_run(run_id, now, stages_json)
-
-        # Inject cancellation message so the agent knows
-        cancel_msg = (
-            f'[SYSTEM] The user cancelled the skill "{skill_name}" '
-            "via a gate option. Do NOT continue working on this skill "
-            "or reference its stages. Respond normally to future messages "
-            "unless the user explicitly asks to resume or start a new skill."
+    if result == "done":
+        # Graph reached terminal — terminal review will be shown
+        pass
+    elif result != "done":
+        # Only trigger agent if the next node is a system node
+        skill_data = (
+            skill_loader.get_skill(get_workflow_state(thread).skill)
+            if get_workflow_state(thread)
+            else None
         )
-        await thread.add_message("user", cancel_msg)
+        next_is_system = True
+        if skill_data and skill_data.graph:
+            next_is_system = skill_data.graph.node_type(result) == "system"
 
-        # Trigger agent acknowledgement
-        ack_event = MessageEvent(
-            f'Skill "{skill_name}" has been cancelled. How can I help you next?'
-        )
-        await manager.push_event(
-            ack_event, thread_id=thread_id, channel_type=ChannelType.HTTP_API
-        )
+        if next_is_system:
+            content = body.message if body.message else f"Advancing to: {result}"
+            trigger = MessageEvent(content)
+            await manager.push_event(
+                trigger, thread_id=thread_id, channel_type=ChannelType.HTTP_API
+            )
 
-    elif result == "done":
-        # Workflow completed successfully via gate.
-        now = _now_iso()
-        run_id = ws.run_id if ws else None
-
-        if manager.store and run_id:
-            stages_json = json.dumps([e.to_dict() for e in ws.stage_history])
-            await manager.store.complete_skill_run(run_id, now, stages_json)
-
-    else:
-        # Enqueue a synthetic event to trigger the next stage
-        content = body.message if body.message else f"Gate response: {body.option}"
-        trigger = MessageEvent(content)
-        await manager.push_event(
-            trigger, thread_id=thread_id, channel_type=ChannelType.HTTP_API
-        )
-
-    # Return the (possibly updated) workflow state
+    # Return the updated workflow state
     updated_ws = get_workflow_state(thread)
     return _build_workflow_response(thread, skill_loader, updated_ws)
+
+
+@router.post("/{thread_id}/gate", response_model=WorkflowResponse)
+async def respond_to_gate(thread_id: str, body: GateBody, request: Request):
+    """Legacy alias for advance_workflow."""
+    return await advance_workflow(thread_id, body, request)
 
 
 @router.post("/{thread_id}/skill", response_model=WorkflowResponse, status_code=201)
@@ -732,57 +679,56 @@ async def activate_skill_on_thread(
             detail="A skill is already active on this thread",
         )
 
-    # Enqueue a synthetic event to trigger the first stage
-    trigger = MessageEvent(f"Skill activated: {body.skill}")
-    await manager.push_event(
-        trigger, thread_id=thread_id, channel_type=ChannelType.HTTP_API
-    )
+    # Only trigger agent invocation if the initial node is a system node
+    skill_data = skill_loader.get_skill(body.skill)
+    initial_is_system = True
+    if skill_data and skill_data.graph:
+        initial_is_system = skill_data.graph.node_type(ws.node) == "system"
+
+    if initial_is_system:
+        trigger = MessageEvent(f"Skill activated: {body.skill}")
+        await manager.push_event(
+            trigger, thread_id=thread_id, channel_type=ChannelType.HTTP_API
+        )
 
     return _build_workflow_response(thread, skill_loader, ws)
 
 
 @router.post("/{thread_id}/skill/complete", response_model=SkillCompletedResponse)
 async def complete_skill_on_thread(thread_id: str, request: Request):
-    """User confirms the active skill is complete."""
+    """User confirms the active skill is complete (terminal review).
+
+    Accepts optional JSON body with {approved: bool, feedback: str}.
+    """
     thread = await _get_thread_or_404(request, thread_id)
 
     if not is_skill_active(thread):
         raise HTTPException(status_code=400, detail="No skill is active on this thread")
 
-    state = get_workflow_state(thread)
-    skill_name = thread.metadata.get("workflow_skill", "unknown")
-    now = _now_iso()
+    # Parse body — may be empty (defaults to approved=True)
+    try:
+        raw_body = await request.body()
+        if raw_body:
+            body_data = json.loads(raw_body)
+            approved = body_data.get("approved", True)
+            feedback = body_data.get("feedback")
+        else:
+            approved = True
+            feedback = None
+    except (json.JSONDecodeError, ValueError):
+        approved = True
+        feedback = None
 
-    # Persist the completed run
-    manager = request.app.state.thread_manager
-    if manager.store and state and state.run_id:
-        stages_json = json.dumps([e.to_dict() for e in state.stage_history])
-        await manager.store.complete_skill_run(state.run_id, now, stages_json)
+    result = await complete_skill(thread, approved=approved, feedback=feedback)
 
-    # Clear workflow state
-    clear_workflow_state(thread)
+    if "error" in result:
+        raise HTTPException(status_code=400, detail=result["error"])
 
-    # Emit SSE event
-    await thread.emit(
-        "skill_completed",
-        {
-            "skill": skill_name,
-            "run_id": state.run_id if state else None,
-            "stages_completed": len(
-                [
-                    e
-                    for e in (state.stage_history if state else [])
-                    if e.status == "completed"
-                ]
-            ),
-        },
+    return SkillCompletedResponse(
+        thread_id=thread_id,
+        completed=True,
+        approved=approved,
     )
-
-    # Persist metadata
-    if manager.store:
-        await manager.store.update_thread_metadata(thread.id, thread.metadata)
-
-    return SkillCompletedResponse(thread_id=thread_id, completed=True)
 
 
 @router.get("/{thread_id}/skill-runs")
@@ -815,7 +761,7 @@ async def deactivate_skill_on_thread(thread_id: str, request: Request):
     # Persist cancelled run
     manager = request.app.state.thread_manager
     if manager.store and state and state.run_id:
-        stages_json = json.dumps([e.to_dict() for e in state.stage_history])
+        stages_json = json.dumps([e.to_dict() for e in state.traversal])
         await manager.store.cancel_skill_run(state.run_id, now, stages_json)
 
     # Emit SSE event

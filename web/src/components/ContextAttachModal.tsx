@@ -46,7 +46,7 @@ export default function ContextAttachModal({
   onAttach,
   initialSelections,
 }: ContextAttachModalProps) {
-  // ── State ──────────────────────────────────────────────────────────────
+  // ── State ────────────────────────────────────────────────────────────────
   const [selections, setSelections] = useState<Set<string>>(
     () => new Set(initialSelections),
   );
@@ -57,26 +57,28 @@ export default function ContextAttachModal({
   const [newKind, setNewKind] = useState("text");
   const [newContent, setNewContent] = useState("");
 
+  // Reset state when modal opens (React 19 "adjust state during render" pattern)
+  const [prevOpen, setPrevOpen] = useState(false);
+  if (open && !prevOpen) {
+    setPrevOpen(true);
+    setSelections(new Set(initialSelections));
+    setSearchQuery("");
+    setDebouncedQuery("");
+    setShowCreateForm(false);
+    setNewLabel("");
+    setNewKind("text");
+    setNewContent("");
+  } else if (!open && prevOpen) {
+    setPrevOpen(false);
+  }
+
   // Map of all known items so we can pass full objects to onAttach
   const itemsMapRef = useRef<Map<string, ContextItemSummary>>(new Map());
 
-  // ── Data fetching ──────────────────────────────────────────────────────
+  // ── Data fetching ────────────────────────────────────────────────────────
   const { data: allItems } = useContextItems(open ? undefined : null);
   const searchResults = useContextSearch({ q: debouncedQuery });
   const createItem = useCreateContextItem();
-
-  // ── Sync initialSelections when modal opens ────────────────────────────
-  useEffect(() => {
-    if (open) {
-      setSelections(new Set(initialSelections));
-      setSearchQuery("");
-      setDebouncedQuery("");
-      setShowCreateForm(false);
-      setNewLabel("");
-      setNewKind("text");
-      setNewContent("");
-    }
-  }, [open, initialSelections]);
 
   // ── Debounce search query ──────────────────────────────────────────────
   useEffect(() => {
@@ -94,6 +96,26 @@ export default function ContextAttachModal({
       }
     }
   }, [allItems]);
+
+  // Register search results in items map so we can pass full objects to onAttach
+  useEffect(() => {
+    if (searchResults.data?.results) {
+      for (const result of searchResults.data.results) {
+        if (!itemsMapRef.current.has(result.id)) {
+          itemsMapRef.current.set(result.id, {
+            id: result.id,
+            kind: result.kind,
+            label: result.label,
+            content_length: result.content_length,
+            group_id: null,
+            group_name: result.group_name,
+            source: null,
+            created_at: result.created_at,
+          });
+        }
+      }
+    }
+  }, [searchResults.data]);
 
   // ── Escape key closes modal ────────────────────────────────────────────
   useEffect(() => {
@@ -247,19 +269,6 @@ export default function ContextAttachModal({
                   <p className="context-modal-empty">No results found.</p>
                 )}
               {searchResults.data?.results.map((result) => {
-                // Also register in items map so we can pass full objects
-                if (!itemsMapRef.current.has(result.id)) {
-                  itemsMapRef.current.set(result.id, {
-                    id: result.id,
-                    kind: result.kind,
-                    label: result.label,
-                    content_length: result.content_length,
-                    group_id: null,
-                    group_name: result.group_name,
-                    source: null,
-                    created_at: result.created_at,
-                  });
-                }
                 return (
                   <label
                     key={result.id}

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useMemo } from "react";
 import { useParams } from "react-router-dom";
 import {
   PHeading,
@@ -20,7 +20,7 @@ import {
   useCompleteSkill,
 } from "../api/hooks";
 import { useThreadStream } from "../api/useThreadStream";
-import type { DisplayMessage } from "../api/types";
+import type { DisplayMessage, SkillRun } from "../api/types";
 import type { ThreadMessage } from "../api/types";
 import ChatHistory from "../components/ChatHistory";
 import MessageInput from "../components/MessageInput";
@@ -79,6 +79,40 @@ export default function ThreadDetailPage() {
     seeded.current = false;
   }, [id]);
 
+  // Merge recent runs: SSE-derived runs (current session) take priority,
+  // with polled runs from the DB filling in on initial page load.
+  // This ensures workflow history persists across page reloads.
+  // NOTE: This hook must be above the early returns to satisfy React's
+  // rules of hooks (consistent call order on every render).
+  const recentRuns = useMemo((): SkillRun[] => {
+    const sseRuns = workflowPanel.recentRuns;
+    const polledRuns = workflow?.recent_runs ?? [];
+
+    if (sseRuns.length === 0 && polledRuns.length === 0) return [];
+
+    const seen = new Set<string>();
+    const merged: SkillRun[] = [];
+
+    // SSE runs first (newest data from current session)
+    for (const run of sseRuns) {
+      if (!seen.has(run.id)) {
+        seen.add(run.id);
+        merged.push(run);
+      }
+    }
+
+    // Polled runs fill in history from the DB
+    for (const run of polledRuns) {
+      if (!seen.has(run.id)) {
+        seen.add(run.id);
+        merged.push(run);
+      }
+    }
+
+    // Cap at 4 most recent
+    return merged.slice(0, 4);
+  }, [workflowPanel.recentRuns, workflow?.recent_runs]);
+
   if (isLoading) {
     return (
       <div className="page-center">
@@ -99,8 +133,8 @@ export default function ThreadDetailPage() {
 
   const hasWorkflow =
     workflowPanel.active ||
-    workflowPanel.recentRuns.length > 0 ||
-    (workflow && (workflow.active || workflow.stages.length > 0));
+    recentRuns.length > 0 ||
+    (workflow && (workflow.active || (workflow.traversal?.length ?? 0) > 0));
 
   return (
     <div
@@ -150,14 +184,14 @@ export default function ThreadDetailPage() {
       <div className="thread-detail-sidebar">
         <WorkflowTimeline
           workflowState={workflowPanel.active}
-          recentRuns={workflowPanel.recentRuns}
+          recentRuns={recentRuns}
           polledWorkflow={workflow}
-          onGateSubmit={(option, message) =>
-            submitGate.mutate({ option, message })
+          onEdgeSelect={(edgeLabel, message) =>
+            submitGate.mutate({ option: edgeLabel, message })
           }
           onCancel={() => deactivateSkill.mutate()}
-          onComplete={() => completeSkill.mutate()}
-          gateSubmitting={submitGate.isPending}
+          onComplete={(body) => completeSkill.mutate(body)}
+          edgeSubmitting={submitGate.isPending}
           isCancelling={deactivateSkill.isPending}
           isCompleting={completeSkill.isPending}
         />

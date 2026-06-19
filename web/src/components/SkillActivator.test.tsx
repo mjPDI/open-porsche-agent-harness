@@ -108,10 +108,12 @@ describe("SkillActivator", () => {
     const workflow = {
       active: true,
       skill: "standup-summarizer",
-      stage: "summarize",
-      stage_index: 0,
+      current_node: "summarize",
+      happy_path: ["summarize", "publish"],
       started_at: new Date().toISOString(),
-      stages: [],
+      traversal: [],
+      edges: [],
+      is_terminal: false,
       recent_runs: [],
     };
 
@@ -136,10 +138,12 @@ describe("SkillActivator", () => {
     const workflow = {
       active: true,
       skill: "standup-summarizer",
-      stage: "summarize",
-      stage_index: 0,
+      current_node: "summarize",
+      happy_path: ["summarize", "publish"],
       started_at: new Date().toISOString(),
-      stages: [],
+      traversal: [],
+      edges: [],
+      is_terminal: false,
       recent_runs: [],
     };
 

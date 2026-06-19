@@ -1,7 +1,7 @@
-import { useState } from 'react';
-import { useSkills } from '../api/hooks';
-import type { WorkflowResponse } from '../api/types';
-import './SkillActivator.css';
+import { useState } from "react";
+import { useSkills } from "../api/hooks";
+import type { WorkflowResponse } from "../api/types";
+import "./SkillActivator.css";
 
 interface SkillActivatorProps {
   workflow: WorkflowResponse | undefined;
@@ -19,7 +19,7 @@ export default function SkillActivator({
   isDeactivating = false,
 }: SkillActivatorProps) {
   const { data: skills } = useSkills();
-  const [selected, setSelected] = useState('');
+  const [selected, setSelected] = useState("");
 
   const hasActive = workflow?.active === true;
 
@@ -29,9 +29,11 @@ export default function SkillActivator({
         <h3 className="skill-activator-title">Active Skill</h3>
         <div className="skill-activator-active">
           <div className="skill-activator-active-info">
-            <span className="skill-activator-active-name">{workflow.skill}</span>
+            <span className="skill-activator-active-name">
+              {workflow.skill}
+            </span>
             <span className="skill-activator-active-stage">
-              Stage: {workflow.stage ?? '—'}
+              Node: {workflow.current_node ?? "—"}
             </span>
           </div>
           <button
@@ -39,7 +41,7 @@ export default function SkillActivator({
             onClick={onDeactivate}
             disabled={isDeactivating}
           >
-            {isDeactivating ? 'Cancelling…' : 'Cancel Skill'}
+            {isDeactivating ? "Cancelling…" : "Cancel Skill"}
           </button>
         </div>
       </div>
@@ -71,12 +73,12 @@ export default function SkillActivator({
           onClick={() => {
             if (selected) {
               onActivate(selected);
-              setSelected('');
+              setSelected("");
             }
           }}
           disabled={!selected || isActivating}
         >
-          {isActivating ? 'Activating…' : 'Activate'}
+          {isActivating ? "Activating…" : "Activate"}
         </button>
       </div>
     </div>

@@ -93,6 +93,7 @@ CREATE TABLE IF NOT EXISTS skill_runs (
     started_at TEXT NOT NULL,
     completed_at TEXT,
     cancelled_at TEXT,
+    feedback TEXT,
     FOREIGN KEY (thread_id) REFERENCES threads(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_skill_runs_thread ON skill_runs(thread_id);
@@ -174,6 +175,13 @@ class MessageStore:
                 "ALTER TABLE messages ADD COLUMN context_ids TEXT DEFAULT NULL"
             )
             log.info("migration_applied", migration="add_messages_context_ids")
+        except sqlite3.OperationalError:
+            pass  # column already exists
+
+        # v5: feedback column on skill_runs (terminal review feedback)
+        try:
+            await self._db.execute("ALTER TABLE skill_runs ADD COLUMN feedback TEXT")
+            log.info("migration_applied", migration="add_skill_runs_feedback")
         except sqlite3.OperationalError:
             pass  # column already exists
 
@@ -926,14 +934,20 @@ class MessageStore:
         await self._db.commit()
 
     async def complete_skill_run(
-        self, run_id: str, completed_at: str, stages: str
+        self,
+        run_id: str,
+        completed_at: str,
+        stages: str,
+        *,
+        status: str = "completed",
+        feedback: str | None = None,
     ) -> None:
         """Mark a skill run as completed with final stage state."""
         assert self._db is not None
         await self._db.execute(
-            "UPDATE skill_runs SET status = 'completed', completed_at = ?, stages = ? "
+            "UPDATE skill_runs SET status = ?, completed_at = ?, stages = ?, feedback = ? "
             "WHERE id = ?",
-            (completed_at, stages, run_id),
+            (status, completed_at, stages, feedback, run_id),
         )
         await self._db.commit()
 
@@ -956,7 +970,7 @@ class MessageStore:
         assert self._db is not None
         query = (
             "SELECT id, thread_id, skill, status, stages, started_at, "
-            "completed_at, cancelled_at FROM skill_runs "
+            "completed_at, cancelled_at, feedback FROM skill_runs "
             "WHERE thread_id = ? ORDER BY started_at DESC"
         )
         params: list[Any] = [thread_id]
@@ -982,6 +996,7 @@ class MessageStore:
                     "started_at": row["started_at"],
                     "completed_at": row["completed_at"],
                     "cancelled_at": row["cancelled_at"],
+                    "feedback": row["feedback"],
                 }
             )
         return results
@@ -991,7 +1006,7 @@ class MessageStore:
         assert self._db is not None
         cursor = await self._db.execute(
             "SELECT id, thread_id, skill, status, stages, started_at, "
-            "completed_at, cancelled_at FROM skill_runs WHERE id = ?",
+            "completed_at, cancelled_at, feedback FROM skill_runs WHERE id = ?",
             (run_id,),
         )
         row = await cursor.fetchone()
@@ -1011,4 +1026,5 @@ class MessageStore:
             "started_at": row["started_at"],
             "completed_at": row["completed_at"],
             "cancelled_at": row["cancelled_at"],
+            "feedback": row.get("feedback"),
         }

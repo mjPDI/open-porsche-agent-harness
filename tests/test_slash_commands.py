@@ -18,11 +18,13 @@ import pytest
 from src.events import ChannelType, MessageEvent
 from src.routes import _SLASH_RE, MessageBody, send_message
 from src.skills import (
+    GraphEdge,
+    GraphNode,
     SkillDefinition,
-    StageHistoryEntry,
+    SkillGraph,
+    TraversalEntry,
     WorkflowState,
     activate_skill,
-    derive_happy_path,
     get_workflow_state,
     is_skill_active,
 )
@@ -121,27 +123,26 @@ class FakeSkillLoader:
 
 @pytest.fixture
 def summarizer_skill():
+    graph = SkillGraph(
+        initial="summarize",
+        nodes={
+            "summarize": GraphNode(
+                name="summarize", directive="Summarize the transcript"
+            ),
+            "publish": GraphNode(name="publish", directive="Publish to Confluence"),
+        },
+        edges=[
+            GraphEdge(from_node="summarize", to_node="publish", label="Looks good"),
+            GraphEdge(from_node="publish", to_node="done", label="Done"),
+        ],
+        happy_path=["summarize", "publish"],
+    )
     return SkillDefinition(
         name="standup-summarizer",
         description="Summarize standup transcripts",
         instructions="You are a standup summarizer...",
-        stages_config={
-            "initial_stage": "summarize",
-            "stages": {
-                "summarize": {
-                    "directive": "Summarize the transcript",
-                    "gate": [
-                        {"label": "Looks good", "next": "publish"},
-                        {"label": "Cancel", "next": "done"},
-                    ],
-                },
-                "publish": {
-                    "directive": "Publish to Confluence",
-                    "gate": [],
-                },
-            },
-        },
-        has_stages=True,
+        graph=graph,
+        has_graph=True,
     )
 
 
@@ -167,8 +168,8 @@ class TestActivateSkillEmitsSSE:
         event = q.get_nowait()
         assert event["type"] == "skill_activated"
         assert event["data"]["skill"] == "standup-summarizer"
-        assert event["data"]["initial_stage"] == "summarize"
-        assert "summarize" in event["data"]["stages"]
+        assert event["data"]["initial_node"] == "summarize"
+        assert "summarize" in event["data"]["happy_path"]
 
     @pytest.mark.asyncio
     async def test_skill_is_active_after_activation(self, skill_loader):

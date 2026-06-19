@@ -247,15 +247,24 @@ async def _drain_queue(
             event_type=event.type,
         )
         try:
-            # Check if a skill is active and build skill-aware prompts
+            # Check if a skill is active and build skill-aware prompts.
+            # build_skill_prompt returns (system_prompt, node_directive) for
+            # system nodes, or None for user nodes / no active skill.
+            # When a directive is returned, we know the agent is executing a
+            # system node — the harness will auto-advance the workflow when
+            # the runloop completes (no need for the agent to call a tool).
             system_prompt_override = None
             pre_user_content = None
+            ran_system_node_directive = False
             if skill_loader:
-                from .skills import build_skill_prompt, get_workflow_state
+                from .skills import build_skill_prompt
 
                 prompt_result = build_skill_prompt(thread, skill_loader)
                 if prompt_result is not None:
                     system_prompt_override, pre_user_content = prompt_result
+                    # A non-None pre_user_content means a system-node directive
+                    # was injected — we'll auto-advance when the run finishes.
+                    ran_system_node_directive = pre_user_content is not None
 
             # Inject per-message context items into the prompt (ephemeral, not persisted as a message)
             context_ids = event.data.get("context_ids") if event.data else None
@@ -283,80 +292,41 @@ async def _drain_queue(
                 mcp_registry=mcp_registry,
                 system_prompt_override=system_prompt_override,
                 pre_user_content=pre_user_content,
-                store=store,  # enables built-in tools to access context store
+                store=store,
+                skill_loader=skill_loader,
             )
             if result.status == RunStatus.COMPLETED:
-                # If a skill is active, update stage history with the result
-                if skill_loader:
-                    from .skills import (
-                        _now_iso,
-                        _persist_metadata,
-                        _truncate,
-                        get_workflow_state,
-                    )
+                # If the agent just finished a system-node directive, the
+                # harness auto-advances the workflow: mark the current node
+                # as complete (transitions to in_review) and emit SSE events
+                # so the frontend shows the gate/review UI.
+                # This replaces the old approach where the agent had to call
+                # the update_workflow tool — which was unreliable.
+                if ran_system_node_directive and skill_loader:
+                    from .skills import get_workflow_state, mark_node_complete
 
-                    wf_state = get_workflow_state(thread)
-                    if wf_state and wf_state.stage_history:
-                        # Mark the current stage entry as at_gate or completed
-                        current_entry = wf_state.stage_history[-1]
-                        if current_entry.status == "running":
-                            # Check if the current stage has a gate
-                            skill_def = skill_loader.get_skill(wf_state.skill)
-                            has_gate = False
-                            stage_def = {}
-                            gate = []
-                            if skill_def and skill_def.stages_config:
-                                stages = skill_def.stages_config.get("stages", {})
-                                stage_def = stages.get(wf_state.stage, {})
-                                gate = stage_def.get("gate", [])
-                                has_gate = bool(gate)
-
-                            current_entry.summary = _truncate(result.content)
-                            if has_gate:
-                                current_entry.status = "at_gate"
-                            else:
-                                current_entry.status = "completed"
-                                current_entry.completed_at = _now_iso()
-                            # Persist updated state
-                            from .skills import set_workflow_state
-
-                            set_workflow_state(thread, wf_state)
-                            await _persist_metadata(thread)
-
-                            # Emit SSE workflow events
-                            if has_gate:
-                                await thread.emit(
-                                    "gate_reached",
-                                    {
-                                        "stage": wf_state.stage,
-                                        "index": len(wf_state.stage_history) - 1,
-                                        "gate": {
-                                            "prompt": stage_def.get(
-                                                "gate_prompt",
-                                                f"Stage '{wf_state.stage}' is ready for review",
-                                            ),
-                                            "options": [
-                                                {
-                                                    "label": o.get("label", ""),
-                                                    "value": o.get("label", ""),
-                                                    "next": o.get("next", ""),
-                                                    "requires_input": o.get(
-                                                        "requires_input", False
-                                                    ),
-                                                }
-                                                for o in gate
-                                            ],
-                                        },
-                                    },
+                    ws = get_workflow_state(thread)
+                    if ws is not None:
+                        entry = ws.current_entry
+                        # Only auto-advance if the node is still in_progress.
+                        # Guards against edge cases where something else already
+                        # advanced the state (e.g. agent called update_workflow
+                        # as a fallback, or a race condition).
+                        if entry and entry.status == "in_progress":
+                            advance_result = await mark_node_complete(
+                                thread, skill_loader
+                            )
+                            if "error" not in advance_result:
+                                logger.info(
+                                    "auto_advanced_system_node",
+                                    thread_id=thread.id,
+                                    node=advance_result.get("node"),
                                 )
                             else:
-                                await thread.emit(
-                                    "stage_completed",
-                                    {
-                                        "stage": wf_state.stage,
-                                        "index": len(wf_state.stage_history) - 1,
-                                        "summary": current_entry.summary or "",
-                                    },
+                                logger.warning(
+                                    "auto_advance_failed",
+                                    thread_id=thread.id,
+                                    error=advance_result.get("error"),
                                 )
 
                 logger.info(

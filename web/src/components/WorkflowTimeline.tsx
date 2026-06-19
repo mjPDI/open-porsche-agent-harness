@@ -2,6 +2,8 @@ import { useState, type FC } from "react";
 import type {
   WorkflowSSEState,
   WorkflowResponse,
+  TraversalEntry,
+  EdgeOption,
   SkillRun,
 } from "../api/types";
 import "./WorkflowTimeline.css";
@@ -10,10 +12,10 @@ interface WorkflowTimelineProps {
   workflowState: WorkflowSSEState | null;
   recentRuns?: SkillRun[];
   polledWorkflow?: WorkflowResponse;
-  onGateSubmit: (option: string, message?: string) => void;
+  onEdgeSelect: (edgeLabel: string, message?: string) => void;
   onCancel: () => void;
-  onComplete?: () => void;
-  gateSubmitting?: boolean;
+  onComplete: (body?: { approved?: boolean; feedback?: string }) => void;
+  edgeSubmitting?: boolean;
   isCancelling?: boolean;
   isCompleting?: boolean;
 }
@@ -22,82 +24,115 @@ interface WorkflowTimelineProps {
  * Derive a unified view from either the SSE workflow state or the polled
  * fallback. SSE state takes priority when available.
  */
-function deriveStages(
+function deriveState(
   workflowState: WorkflowSSEState | null,
   polledWorkflow?: WorkflowResponse,
 ): {
   active: boolean;
-  skill: string | null;
-  stages: { name: string; status: string; summary?: string }[];
-  gate?: WorkflowSSEState["gate"];
+  skill: string;
+  current_node: string;
+  current_node_type: "system" | "user";
+  happy_path: string[];
+  traversal: TraversalEntry[];
+  edges: EdgeOption[];
+  is_terminal: boolean;
 } | null {
   if (workflowState && workflowState.active) {
     return workflowState;
   }
 
   if (polledWorkflow && polledWorkflow.active) {
-    const gateStage = polledWorkflow.stages.find((s) => s.status === "at_gate");
     return {
       active: true,
-      skill: polledWorkflow.skill,
-      stages: polledWorkflow.stages.map((s) => ({
-        name: s.name,
-        status: s.status,
-        summary: s.summary ?? undefined,
-      })),
-      gate: gateStage?.gate
-        ? {
-            stage: gateStage.name,
-            prompt: gateStage.gate.prompt,
-            options: gateStage.gate.options,
-          }
-        : undefined,
+      skill: polledWorkflow.skill || "",
+      current_node: polledWorkflow.current_node || "",
+      current_node_type: "system",
+      happy_path: polledWorkflow.happy_path || [],
+      traversal: polledWorkflow.traversal || [],
+      edges: polledWorkflow.edges || [],
+      is_terminal: polledWorkflow.is_terminal || false,
     };
   }
 
   return null;
 }
 
-/**
- * Check if all stages are completed (skill is ready for user confirmation).
- */
-function isReadyForCompletion(
-  stages: { name: string; status: string }[],
-): boolean {
-  return stages.length > 0 && stages.every((s) => s.status === "completed");
+// ── Status to visual mapping ─────────────────────────────────────────────
+
+function statusDot(status: string): string {
+  switch (status) {
+    case "completed":
+      return "✓";
+    case "in_progress":
+      return "";
+    case "in_review":
+      return "";
+    default:
+      return "";
+  }
 }
 
-// ── Stage Timeline (shared between active and accordion) ──────────────────
+function statusLabel(status: string): string {
+  switch (status) {
+    case "in_progress":
+      return "IN PROGRESS";
+    case "in_review":
+      return "IN REVIEW";
+    case "pending":
+      return "PENDING";
+    default:
+      return "";
+  }
+}
 
-function StageTimeline({
-  stages,
-  gate,
-  onGateSubmit,
-  gateSubmitting,
+// ── Traversal Timeline (the execution trace) ─────────────────────────────
+
+function TraversalTimeline({
+  traversal,
+  edges,
+  is_terminal,
+  current_node_type,
+  onEdgeSelect,
+  edgeSubmitting,
 }: {
-  stages: { name: string; status: string; summary?: string }[];
-  gate?: WorkflowSSEState["gate"];
-  onGateSubmit?: (option: string) => void;
-  gateSubmitting?: boolean;
+  traversal: TraversalEntry[];
+  edges: EdgeOption[];
+  is_terminal: boolean;
+  current_node_type?: "system" | "user";
+  onEdgeSelect?: (label: string) => void;
+  edgeSubmitting?: boolean;
 }) {
   return (
     <div className="workflow-timeline-stages">
-      {stages.map((stage, idx) => {
-        const isLast = idx === stages.length - 1;
-        const isGateStage = gate && gate.stage === stage.name;
+      {traversal.map((entry, idx) => {
+        const isLast = idx === traversal.length - 1;
+        const isUserNode = isLast && current_node_type === "user";
+        const showEdges =
+          isLast &&
+          (entry.status === "in_review" ||
+            (isUserNode && entry.status === "in_progress")) &&
+          edges.length > 0;
+        const showTerminal =
+          isLast &&
+          is_terminal &&
+          (entry.status === "in_review" ||
+            (isUserNode && entry.status === "in_progress"));
 
         return (
-          <div key={`${stage.name}-${idx}`} className="workflow-timeline-stage">
+          <div
+            key={`${entry.node}-${entry.visit}-${idx}`}
+            className="workflow-timeline-stage"
+          >
             {/* Indicator column */}
             <div className="workflow-timeline-indicator">
               <div
-                className={`workflow-timeline-dot workflow-timeline-dot--${stage.status}`}
+                className={`workflow-timeline-dot workflow-timeline-dot--${entry.status}`}
               >
-                {stage.status === "completed" && "✓"}
+                {statusDot(entry.status)}
               </div>
               {!isLast && (
                 <div
-                  className={`workflow-timeline-line${stage.status === "completed" ? " workflow-timeline-line--completed" : ""}`}
+                  className={`workflow-timeline-line${entry.status === "completed" ? " workflow-timeline-line--completed" : ""}`}
                 />
               )}
             </div>
@@ -106,60 +141,135 @@ function StageTimeline({
             <div className="workflow-timeline-content">
               <div className="workflow-timeline-stage-header">
                 <p
-                  className={`workflow-timeline-stage-name${stage.status === "pending" ? " workflow-timeline-stage-name--pending" : ""}`}
+                  className={`workflow-timeline-stage-name${entry.status === "pending" ? " workflow-timeline-stage-name--pending" : ""}`}
                 >
-                  {stage.name}
+                  {entry.node}
+                  {entry.visit > 1 && (
+                    <span className="workflow-timeline-visit">
+                      {" "}
+                      (visit {entry.visit})
+                    </span>
+                  )}
                 </p>
-                {stage.status !== "completed" && (
+                {entry.status !== "completed" && (
                   <span
-                    className={`workflow-timeline-badge workflow-timeline-badge--${stage.status}`}
+                    className={`workflow-timeline-badge workflow-timeline-badge--${entry.status}`}
                   >
-                    {stage.status === "at_gate"
-                      ? "AT GATE"
-                      : stage.status.toUpperCase()}
+                    {statusLabel(entry.status)}
                   </span>
                 )}
               </div>
 
               {/* Completed summary */}
-              {stage.status === "completed" && stage.summary && (
-                <p className="workflow-timeline-summary" title={stage.summary}>
-                  {stage.summary}
+              {entry.status === "completed" && entry.summary && (
+                <p className="workflow-timeline-summary" title={entry.summary}>
+                  {entry.summary}
                 </p>
               )}
 
-              {/* Running hint */}
-              {stage.status === "running" && (
-                <p className="workflow-timeline-hint">Agent is working…</p>
+              {/* In progress hint */}
+              {entry.status === "in_progress" && (
+                <p className="workflow-timeline-hint">
+                  {isLast && current_node_type === "user"
+                    ? "Awaiting your review…"
+                    : "Agent is working…"}
+                </p>
               )}
 
-              {/* Gate UI */}
-              {stage.status === "at_gate" &&
-                isGateStage &&
-                gate &&
-                onGateSubmit && (
-                  <div className="workflow-timeline-gate">
-                    <p className="workflow-timeline-gate-prompt">
-                      {gate.prompt}
-                    </p>
-                    <div className="workflow-timeline-gate-options">
-                      {gate.options.map((opt) => (
-                        <button
-                          key={opt.value}
-                          className="workflow-timeline-gate-btn"
-                          disabled={gateSubmitting}
-                          onClick={() => onGateSubmit(opt.value)}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
+              {/* In review — show edge options */}
+              {showEdges && !showTerminal && onEdgeSelect && (
+                <div className="workflow-timeline-gate">
+                  <p className="workflow-timeline-gate-prompt">
+                    Choose how to proceed:
+                  </p>
+                  <div className="workflow-timeline-gate-options">
+                    {edges.map((edge) => (
+                      <button
+                        key={edge.label}
+                        className="workflow-timeline-gate-btn"
+                        disabled={edgeSubmitting}
+                        onClick={() => onEdgeSelect(edge.label)}
+                      >
+                        {edge.label}
+                      </button>
+                    ))}
                   </div>
-                )}
+                </div>
+              )}
             </div>
           </div>
         );
       })}
+    </div>
+  );
+}
+
+// ── Terminal Review (completion gate) ─────────────────────────────────────
+
+function TerminalReview({
+  onComplete,
+  isCompleting,
+}: {
+  onComplete: (body?: { approved?: boolean; feedback?: string }) => void;
+  isCompleting?: boolean;
+}) {
+  const [showFeedback, setShowFeedback] = useState(false);
+  const [feedback, setFeedback] = useState("");
+
+  if (showFeedback) {
+    return (
+      <div className="workflow-timeline-terminal">
+        <p className="workflow-timeline-terminal-prompt">
+          What could have been better?
+        </p>
+        <textarea
+          className="workflow-timeline-terminal-feedback"
+          value={feedback}
+          onChange={(e) => setFeedback(e.target.value)}
+          placeholder="Optional feedback…"
+          rows={3}
+        />
+        <div className="workflow-timeline-terminal-actions">
+          <button
+            className="workflow-timeline-gate-btn"
+            disabled={isCompleting}
+            onClick={() =>
+              onComplete({ approved: false, feedback: feedback || undefined })
+            }
+          >
+            {isCompleting ? "Submitting…" : "Submit feedback"}
+          </button>
+          <button
+            className="workflow-timeline-gate-btn workflow-timeline-gate-btn--secondary"
+            onClick={() => setShowFeedback(false)}
+          >
+            Back
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="workflow-timeline-terminal">
+      <p className="workflow-timeline-terminal-prompt">
+        Did this workflow complete with the results you wanted?
+      </p>
+      <div className="workflow-timeline-terminal-actions">
+        <button
+          className="workflow-timeline-complete"
+          disabled={isCompleting}
+          onClick={() => onComplete({ approved: true })}
+        >
+          {isCompleting ? "Completing…" : "✓ Yes, looks good"}
+        </button>
+        <button
+          className="workflow-timeline-gate-btn workflow-timeline-gate-btn--secondary"
+          onClick={() => setShowFeedback(true)}
+        >
+          ✗ No, something was wrong
+        </button>
+      </div>
     </div>
   );
 }
@@ -169,6 +279,19 @@ function StageTimeline({
 function CompletedRunAccordion({ run }: { run: SkillRun }) {
   const [expanded, setExpanded] = useState(false);
   const isCancelled = run.status === "cancelled";
+  const hasIssues = run.status === "completed_with_issues";
+  const isFinished = run.status === "completed" || hasIssues;
+
+  // For finished runs, force all traversal entries to show as completed
+  // (all-green). This handles stale data from before the backend fix
+  // and acts as a defensive display-time normalization.
+  const displayTraversal = isFinished
+    ? run.traversal.map((entry) =>
+        entry.status === "completed"
+          ? entry
+          : { ...entry, status: "completed" as const },
+      )
+    : run.traversal;
 
   return (
     <div
@@ -190,12 +313,34 @@ function CompletedRunAccordion({ run }: { run: SkillRun }) {
         <span
           className={`workflow-accordion-status workflow-accordion-status--${run.status}`}
         >
-          {run.status === "completed" ? "✓" : "✗"}
+          {isCancelled ? "✗" : hasIssues ? "⚠" : "✓"}
         </span>
       </button>
       {expanded && (
         <div className="workflow-accordion-body">
-          <StageTimeline stages={run.stages} />
+          <TraversalTimeline
+            traversal={displayTraversal}
+            edges={[]}
+            is_terminal={false}
+          />
+
+          {/* Completion result — shown at the bottom of the accordion */}
+          {!isCancelled && (
+            <div className="workflow-accordion-result">
+              <p
+                className={`workflow-accordion-result-label workflow-accordion-result-label--${hasIssues ? "issues" : "ok"}`}
+              >
+                {hasIssues
+                  ? "⚠ Completed with issues"
+                  : "✓ Completed successfully"}
+              </p>
+              {run.feedback && (
+                <p className="workflow-accordion-result-feedback">
+                  {run.feedback}
+                </p>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -208,20 +353,18 @@ export const WorkflowTimeline: FC<WorkflowTimelineProps> = ({
   workflowState,
   recentRuns = [],
   polledWorkflow,
-  onGateSubmit,
+  onEdgeSelect,
   onCancel,
   onComplete,
-  gateSubmitting = false,
+  edgeSubmitting = false,
   isCancelling = false,
   isCompleting = false,
 }) => {
-  const derived = deriveStages(workflowState, polledWorkflow);
+  const derived = deriveState(workflowState, polledWorkflow);
   const hasRecentRuns = recentRuns.length > 0;
 
   // Nothing to show
   if (!derived && !hasRecentRuns) return null;
-
-  const allCompleted = derived ? isReadyForCompletion(derived.stages) : false;
 
   return (
     <div className="workflow-timeline">
@@ -231,9 +374,9 @@ export const WorkflowTimeline: FC<WorkflowTimelineProps> = ({
           {/* Header */}
           <div className="workflow-timeline-header">
             <h3 className="workflow-timeline-skill">
-              {derived.skill ?? "Workflow"}
+              {derived.skill || "Workflow"}
             </h3>
-            {!allCompleted && (
+            {!derived.is_terminal && (
               <button
                 className="workflow-timeline-cancel"
                 onClick={onCancel}
@@ -244,23 +387,22 @@ export const WorkflowTimeline: FC<WorkflowTimelineProps> = ({
             )}
           </div>
 
-          {/* Stage timeline */}
-          <StageTimeline
-            stages={derived.stages}
-            gate={derived.gate}
-            onGateSubmit={(option) => onGateSubmit(option)}
-            gateSubmitting={gateSubmitting}
+          {/* Traversal timeline */}
+          <TraversalTimeline
+            traversal={derived.traversal}
+            edges={derived.edges}
+            is_terminal={derived.is_terminal}
+            current_node_type={derived.current_node_type}
+            onEdgeSelect={(label) => onEdgeSelect(label)}
+            edgeSubmitting={edgeSubmitting}
           />
 
-          {/* Completion button — shown when all stages are done */}
-          {allCompleted && onComplete && (
-            <button
-              className="workflow-timeline-complete"
-              onClick={onComplete}
-              disabled={isCompleting}
-            >
-              {isCompleting ? "Completing…" : "✓ Confirm Skill Completion"}
-            </button>
+          {/* Terminal review — shown when graph reaches "done" */}
+          {derived.is_terminal && (
+            <TerminalReview
+              onComplete={onComplete}
+              isCompleting={isCompleting}
+            />
           )}
         </>
       )}

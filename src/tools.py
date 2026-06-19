@@ -138,20 +138,16 @@ async def _attach_context_handler(
 async def _update_workflow_handler(
     *,
     _context: dict[str, Any] | None = None,
-    status: str | None = None,
-    stage: str | None = None,
+    status: str = "completed",
     summary: str | None = None,
-    gate: dict[str, Any] | None = None,
 ) -> str:
     """Handle update_workflow tool calls from the LLM.
 
-    Allows the agent to signal workflow progress to the frontend in real-time:
-    - Move to a new stage
-    - Update the current stage's status (running, at_gate, completed)
-    - Present a gate (choice) to the user
-    - Provide a summary of completed work
-
-    This emits SSE events that the frontend WorkflowTimeline listens to.
+    DEPRECATED: The harness now auto-advances system nodes when the agent
+    runloop completes (_drain_queue in thread.py). This handler is kept
+    for backward compatibility but is no longer registered in STATIC_TOOLS.
+    The agent no longer needs to call this tool — the harness detects
+    runloop completion and calls mark_node_complete() directly.
     """
     if _context is None:
         return json.dumps({"error": "Context not available"})
@@ -160,126 +156,17 @@ async def _update_workflow_handler(
     if thread is None:
         return json.dumps({"error": "Thread not available"})
 
-    from .skills import (
-        StageHistoryEntry,
-        _now_iso,
-        _persist_metadata,
-        get_workflow_state,
-        set_workflow_state,
-    )
+    if status != "completed":
+        return json.dumps({"error": "Only status='completed' is supported"})
 
-    wf_state = get_workflow_state(thread)
-    if wf_state is None:
-        return json.dumps({"error": "No active workflow on this thread"})
+    # Import here to avoid circular imports
+    from .skills import mark_node_complete
 
-    now = _now_iso()
-    result: dict[str, Any] = {"skill": wf_state.skill, "current_stage": wf_state.stage}
+    skill_loader = _context.get("skill_loader")
+    if skill_loader is None:
+        return json.dumps({"error": "Skill loader not available"})
 
-    # If the agent is signaling it's moving to a new stage
-    if stage and stage != wf_state.stage:
-        # Mark the previous stage as completed
-        for entry in wf_state.stage_history:
-            if entry.name == wf_state.stage and entry.status in ("running", "at_gate"):
-                entry.status = "completed"
-                entry.completed_at = now
-                if summary:
-                    entry.summary = summary[:500]
-                break
-
-        # Add the new stage
-        wf_state.stage = stage
-        # Check if this stage already exists in history (e.g. revisiting)
-        existing = [e for e in wf_state.stage_history if e.name == stage]
-        if not existing:
-            wf_state.stage_history.append(
-                StageHistoryEntry(name=stage, status="running", started_at=now)
-            )
-        else:
-            existing[-1].status = "running"
-            existing[-1].started_at = now
-
-        set_workflow_state(thread, wf_state)
-        await _persist_metadata(thread)
-
-        await thread.emit(
-            "stage_advanced",
-            {
-                "from_stage": result["current_stage"],
-                "to_stage": stage,
-                "index": len(wf_state.stage_history) - 1,
-            },
-        )
-        result["action"] = "stage_advanced"
-        result["current_stage"] = stage
-
-    # If the agent is updating the status of the current stage
-    elif status:
-        for entry in wf_state.stage_history:
-            if entry.name == wf_state.stage and entry.status != status:
-                entry.status = status
-                if status == "completed":
-                    entry.completed_at = now
-                if summary:
-                    entry.summary = summary[:500]
-                break
-
-        set_workflow_state(thread, wf_state)
-        await _persist_metadata(thread)
-
-        if status == "at_gate" and gate:
-            await thread.emit(
-                "gate_reached",
-                {
-                    "stage": wf_state.stage,
-                    "index": len(wf_state.stage_history) - 1,
-                    "gate": gate,
-                },
-            )
-            result["action"] = "gate_presented"
-        elif status == "completed":
-            await thread.emit(
-                "stage_completed",
-                {
-                    "stage": wf_state.stage,
-                    "index": len(wf_state.stage_history) - 1,
-                    "summary": summary or "",
-                },
-            )
-            result["action"] = "stage_completed"
-        else:
-            # Generic status update — emit for timeline refresh
-            await thread.emit(
-                "stage_updated",
-                {
-                    "stage": wf_state.stage,
-                    "index": len(wf_state.stage_history) - 1,
-                    "status": status,
-                },
-            )
-            result["action"] = "status_updated"
-
-    # Just presenting a gate on the current stage
-    elif gate:
-        for entry in wf_state.stage_history:
-            if entry.name == wf_state.stage:
-                entry.status = "at_gate"
-                break
-        set_workflow_state(thread, wf_state)
-        await _persist_metadata(thread)
-
-        await thread.emit(
-            "gate_reached",
-            {
-                "stage": wf_state.stage,
-                "index": len(wf_state.stage_history) - 1,
-                "gate": gate,
-            },
-        )
-        result["action"] = "gate_presented"
-
-    else:
-        result["action"] = "no_change"
-
+    result = await mark_node_complete(thread, skill_loader, summary=summary)
     return json.dumps(result)
 
 
@@ -359,73 +246,11 @@ STATIC_TOOLS: list[ToolDefinition] = [
         handler=_attach_context_handler,
         needs_context=True,
     ),
-    ToolDefinition(
-        name="update_workflow",
-        description=(
-            "Update the workflow timeline visible to the user. Call this to signal progress "
-            "through a multi-stage skill. You can: advance to a new stage, mark the current "
-            "stage as completed with a summary, or present a gate (choice) to the user. "
-            "The frontend will update the visual timeline in real-time. Only call this when "
-            "a skill is active on the thread."
-        ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "stage": {
-                    "type": "string",
-                    "description": (
-                        "Move to this stage. If different from current stage, marks "
-                        "the current stage as completed and starts this one. Use stage "
-                        "names from the skill's stages.yaml."
-                    ),
-                },
-                "status": {
-                    "type": "string",
-                    "enum": ["running", "at_gate", "completed"],
-                    "description": "Update the current stage's status.",
-                },
-                "summary": {
-                    "type": "string",
-                    "description": (
-                        "Brief summary of what was accomplished in this stage. "
-                        "Shown in the timeline when the stage is completed."
-                    ),
-                },
-                "gate": {
-                    "type": "object",
-                    "description": (
-                        "Present a choice to the user. When provided, the timeline "
-                        "shows clickable buttons. The user's choice is sent back as "
-                        "a message."
-                    ),
-                    "properties": {
-                        "prompt": {
-                            "type": "string",
-                            "description": "Question or instruction shown above the options.",
-                        },
-                        "options": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "label": {"type": "string"},
-                                    "value": {"type": "string"},
-                                    "next": {
-                                        "type": "string",
-                                        "description": "Which stage to advance to if chosen.",
-                                    },
-                                },
-                                "required": ["label", "value"],
-                            },
-                        },
-                    },
-                    "required": ["prompt", "options"],
-                },
-            },
-        },
-        handler=_update_workflow_handler,
-        needs_context=True,
-    ),
+    # NOTE: update_workflow was removed from the active tool list.
+    # The harness now auto-advances system nodes when the agent runloop
+    # completes — see _drain_queue in thread.py. The handler and definition
+    # are kept in _update_workflow_handler above for backward compatibility
+    # and testing, but are no longer exposed to the LLM.
 ]
 
 

@@ -41,54 +41,60 @@ export interface ThreadMessage {
 }
 
 // Workflow
-export interface GateOption {
+export interface EdgeOption {
   label: string;
-  value: string;
-  next: string;
-  requires_input: boolean;
+  to: string;
+  node_type?: "system" | "user";
 }
 
-export interface GateInfo {
-  prompt: string;
-  options: GateOption[];
+export interface TraversalEntry {
+  node: string;
+  status: "pending" | "in_progress" | "in_review" | "completed";
+  node_type?: "system" | "user";
+  started_at?: string;
+  completed_at?: string;
+  summary?: string;
+  visit: number;
 }
 
-export interface StageDetail {
-  name: string;
-  status: "pending" | "running" | "at_gate" | "completed";
-  started_at: string | null;
-  completed_at: string | null;
-  summary: string | null;
-  gate: GateInfo | null;
-}
-
-export type SkillRunStatus = "started" | "completed" | "cancelled";
+export type SkillRunStatus =
+  | "started"
+  | "completed"
+  | "completed_with_issues"
+  | "cancelled";
 
 export interface SkillRun {
   id: string;
   skill: string;
   status: SkillRunStatus;
-  stages: { name: string; status: string; summary?: string }[];
+  traversal: TraversalEntry[];
   started_at: string;
-  completed_at: string | null;
-  cancelled_at: string | null;
+  completed_at?: string;
+  cancelled_at?: string;
+  feedback?: string;
 }
 
 export interface WorkflowResponse {
   active: boolean;
-  skill: string | null;
-  stage: string | null;
-  stage_index: number | null;
-  started_at: string | null;
-  stages: StageDetail[];
+  skill?: string;
+  current_node?: string;
+  happy_path: string[];
+  started_at?: string;
+  traversal: TraversalEntry[];
+  edges: EdgeOption[];
+  is_terminal: boolean;
   recent_runs: SkillRun[];
 }
 
 export interface WorkflowSSEState {
   active: boolean;
-  skill: string | null;
-  stages: { name: string; status: string; summary?: string }[];
-  gate?: { stage: string; prompt: string; options: GateOption[] };
+  skill: string;
+  current_node: string;
+  current_node_type: "system" | "user";
+  happy_path: string[];
+  traversal: TraversalEntry[];
+  edges: EdgeOption[];
+  is_terminal: boolean;
 }
 
 export interface WorkflowPanelState {
@@ -104,6 +110,7 @@ export interface SkillCancelledResponse {
 export interface SkillCompletedResponse {
   thread_id: string;
   completed: boolean;
+  approved: boolean;
 }
 
 // Skills

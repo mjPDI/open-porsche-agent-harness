@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import type { GateOption, WorkflowPanelState, SkillRun } from "./types";
+import type { WorkflowPanelState, SkillRun } from "./types";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -201,21 +201,18 @@ export function useThreadStream(
 
     es.addEventListener("skill_activated", (e: MessageEvent) => {
       try {
-        const data = JSON.parse(e.data) as {
-          skill: string;
-          initial_stage: string;
-          stages: string[];
-        };
+        const data = JSON.parse(e.data);
         setWorkflowPanel((prev) => ({
           ...prev,
           active: {
             active: true,
             skill: data.skill,
-            stages: data.stages.map((name) => ({
-              name,
-              status: name === data.initial_stage ? "running" : "pending",
-            })),
-            gate: undefined,
+            current_node: data.initial_node,
+            current_node_type: data.node_type || "system",
+            happy_path: data.happy_path || [],
+            traversal: data.traversal || [],
+            edges: [],
+            is_terminal: false,
           },
         }));
       } catch {
@@ -223,24 +220,16 @@ export function useThreadStream(
       }
     });
 
-    es.addEventListener("stage_completed", (e: MessageEvent) => {
+    es.addEventListener("node_completed", (e: MessageEvent) => {
       try {
-        const data = JSON.parse(e.data) as {
-          stage: string;
-          index: number;
-          summary: string;
-        };
+        const data = JSON.parse(e.data);
         setWorkflowPanel((prev) => {
           if (!prev.active) return prev;
           return {
             ...prev,
             active: {
               ...prev.active,
-              stages: prev.active.stages.map((s) =>
-                s.name === data.stage
-                  ? { ...s, status: "completed", summary: data.summary }
-                  : s,
-              ),
+              traversal: data.traversal || prev.active.traversal,
             },
           };
         });
@@ -251,25 +240,15 @@ export function useThreadStream(
 
     es.addEventListener("gate_reached", (e: MessageEvent) => {
       try {
-        const data = JSON.parse(e.data) as {
-          stage: string;
-          index: number;
-          gate: { prompt: string; options: GateOption[] };
-        };
+        const data = JSON.parse(e.data);
         setWorkflowPanel((prev) => {
           if (!prev.active) return prev;
           return {
             ...prev,
             active: {
               ...prev.active,
-              stages: prev.active.stages.map((s) =>
-                s.name === data.stage ? { ...s, status: "at_gate" } : s,
-              ),
-              gate: {
-                stage: data.stage,
-                prompt: data.gate.prompt,
-                options: data.gate.options,
-              },
+              edges: data.edges || [],
+              is_terminal: data.is_terminal || false,
             },
           };
         });
@@ -278,35 +257,20 @@ export function useThreadStream(
       }
     });
 
-    es.addEventListener("stage_advanced", (e: MessageEvent) => {
+    es.addEventListener("node_advanced", (e: MessageEvent) => {
       try {
-        const data = JSON.parse(e.data) as {
-          from_stage: string;
-          to_stage: string;
-          index: number;
-        };
+        const data = JSON.parse(e.data);
         setWorkflowPanel((prev) => {
           if (!prev.active) return prev;
-          // Check if to_stage already exists in our list
-          const hasToStage = prev.active.stages.some(
-            (s) => s.name === data.to_stage,
-          );
-          const updatedStages = prev.active.stages.map((s) => {
-            if (s.name === data.from_stage)
-              return { ...s, status: "completed" };
-            if (s.name === data.to_stage) return { ...s, status: "running" };
-            return s;
-          });
-          // If the new stage wasn't in the list, add it
-          if (!hasToStage) {
-            updatedStages.push({ name: data.to_stage, status: "running" });
-          }
           return {
             ...prev,
             active: {
               ...prev.active,
-              stages: updatedStages,
-              gate: undefined,
+              current_node: data.to_node,
+              current_node_type: data.node_type || "system",
+              traversal: data.traversal || prev.active.traversal,
+              edges: [],
+              is_terminal: false,
             },
           };
         });
@@ -315,22 +279,18 @@ export function useThreadStream(
       }
     });
 
-    es.addEventListener("stage_updated", (e: MessageEvent) => {
+    es.addEventListener("terminal_review", (e: MessageEvent) => {
       try {
-        const data = JSON.parse(e.data) as {
-          stage: string;
-          index: number;
-          status: string;
-        };
+        const data = JSON.parse(e.data);
         setWorkflowPanel((prev) => {
           if (!prev.active) return prev;
           return {
             ...prev,
             active: {
               ...prev.active,
-              stages: prev.active.stages.map((s) =>
-                s.name === data.stage ? { ...s, status: data.status } : s,
-              ),
+              traversal: data.traversal || prev.active.traversal,
+              is_terminal: true,
+              edges: [],
             },
           };
         });
@@ -341,23 +301,29 @@ export function useThreadStream(
 
     es.addEventListener("skill_completed", (e: MessageEvent) => {
       try {
-        JSON.parse(e.data); // validate
+        const data = JSON.parse(e.data);
+        // Determine status from the approved flag sent by the backend.
+        // approved=true → "completed", approved=false → "completed_with_issues"
+        const runStatus =
+          data.approved === false
+            ? ("completed_with_issues" as const)
+            : ("completed" as const);
         setWorkflowPanel((prev) => {
-          const completedRun: SkillRun | null = prev.active
-            ? {
-                id: `run_${Date.now()}`,
-                skill: prev.active.skill ?? "unknown",
-                status: "completed",
-                stages: prev.active.stages,
-                started_at: new Date().toISOString(),
-                completed_at: new Date().toISOString(),
-                cancelled_at: null,
-              }
-            : null;
-          const recentRuns = completedRun
-            ? [completedRun, ...prev.recentRuns].slice(0, 4)
-            : prev.recentRuns;
-          return { active: null, recentRuns };
+          const run: SkillRun = {
+            id: data.run_id || crypto.randomUUID(),
+            skill: data.skill,
+            status: runStatus,
+            traversal: data.traversal || (prev.active?.traversal ?? []),
+            started_at:
+              prev.active?.traversal?.[0]?.started_at ||
+              new Date().toISOString(),
+            completed_at: new Date().toISOString(),
+            feedback: data.feedback || undefined,
+          };
+          return {
+            active: null,
+            recentRuns: [run, ...prev.recentRuns].slice(0, 4),
+          };
         });
       } catch {
         // ignore
@@ -366,23 +332,22 @@ export function useThreadStream(
 
     es.addEventListener("skill_cancelled", (e: MessageEvent) => {
       try {
-        JSON.parse(e.data); // validate
+        const data = JSON.parse(e.data);
         setWorkflowPanel((prev) => {
-          const cancelledRun: SkillRun | null = prev.active
-            ? {
-                id: `run_${Date.now()}`,
-                skill: prev.active.skill ?? "unknown",
-                status: "cancelled",
-                stages: prev.active.stages,
-                started_at: new Date().toISOString(),
-                completed_at: null,
-                cancelled_at: new Date().toISOString(),
-              }
-            : null;
-          const recentRuns = cancelledRun
-            ? [cancelledRun, ...prev.recentRuns].slice(0, 4)
-            : prev.recentRuns;
-          return { active: null, recentRuns };
+          const run: SkillRun = {
+            id: crypto.randomUUID(),
+            skill: data.skill,
+            status: "cancelled",
+            traversal: prev.active?.traversal || [],
+            started_at:
+              prev.active?.traversal?.[0]?.started_at ||
+              new Date().toISOString(),
+            cancelled_at: new Date().toISOString(),
+          };
+          return {
+            active: null,
+            recentRuns: [run, ...prev.recentRuns].slice(0, 4),
+          };
         });
       } catch {
         // ignore

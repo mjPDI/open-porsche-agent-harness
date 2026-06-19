@@ -1,0 +1,53 @@
+# Skill Graph — ticket-updater
+# System nodes = agent works. User nodes = human reviews/decides.
+# The graph alternates: system → user → system → user(terminal).
+
+initial: create_update_proposal
+
+nodes:
+  create_update_proposal:
+    type: system
+    directive: |
+      Analyze the attached context (Jira tickets, transcripts, etc.) and create
+      a proposal for ticket updates based on the user's instructions.
+
+      For each ticket you plan to update, describe:
+      - The ticket key (e.g. VPPA-116)
+      - What fields you will change
+      - The proposed new values
+
+      Present the full proposal to the user for review.
+
+  review_proposal:
+    type: user
+    directive: |
+      The user is reviewing the proposed ticket updates.
+      Wait for the user to approve or request revisions.
+
+  publish_refined_updates:
+    type: system
+    directive: |
+      The user has approved the proposed updates.
+      Use the Jira MCP tools to apply the approved changes to each ticket.
+
+      For each ticket, confirm what was updated and the result.
+
+  done:
+    type: user
+
+edges:
+  - from: create_update_proposal
+    to: review_proposal
+    label: Continue
+
+  - from: review_proposal
+    to: publish_refined_updates
+    label: Review Complete
+
+  - from: review_proposal
+    to: create_update_proposal
+    label: Request Revision
+
+  - from: publish_refined_updates
+    to: done
+    label: Continue

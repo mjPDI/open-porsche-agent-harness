@@ -58,6 +58,7 @@ async def test_processes_single_event(mock_run_event):
         system_prompt_override=None,
         pre_user_content=None,
         store=None,
+        skill_loader=None,
     )
 
 

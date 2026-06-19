@@ -393,141 +393,170 @@ class FakeWorkflowThread:
             except asyncio.QueueFull:
                 pass
 
+    async def add_message(self, role: str, content: str, **kwargs) -> None:
+        self.history.append({"role": role, "content": content})
+
+
+class FakeSkillLoader:
+    """Minimal skill loader stub for update_workflow tests."""
+
+    def __init__(self, skill=None):
+        self._skill = skill
+
+    def get_skill(self, name: str):
+        return self._skill
+
 
 class TestUpdateWorkflowHandler:
-    """Tests for the _update_workflow_handler tool function."""
+    """Tests for the deprecated _update_workflow_handler tool function.
+
+    The handler is no longer registered in STATIC_TOOLS (the harness now
+    auto-advances via _drain_queue), but the code is kept for backward
+    compatibility. These tests verify the handler still works correctly
+    if called directly.
+    """
 
     async def test_returns_error_without_context(self):
-        result = await _update_workflow_handler(status="running")
+        result = await _update_workflow_handler(status="completed")
         parsed = json.loads(result)
         assert "error" in parsed
 
     async def test_returns_error_without_thread(self):
-        ctx = {"store": None, "thread_id": "t-1"}
-        result = await _update_workflow_handler(_context=ctx, status="running")
+        ctx = {"store": None, "thread_id": "t-1", "skill_loader": None}
+        result = await _update_workflow_handler(_context=ctx, status="completed")
         parsed = json.loads(result)
         assert "error" in parsed
 
-    async def test_returns_error_without_active_workflow(self):
+    async def test_returns_error_without_skill_loader(self):
         thread = FakeWorkflowThread()
         ctx = {"store": None, "thread_id": "t-1", "thread": thread}
+        result = await _update_workflow_handler(_context=ctx, status="completed")
+        parsed = json.loads(result)
+        assert "error" in parsed
+
+    async def test_rejects_non_completed_status(self):
+        thread = FakeWorkflowThread()
+        loader = FakeSkillLoader()
+        ctx = {
+            "store": None,
+            "thread_id": "t-1",
+            "thread": thread,
+            "skill_loader": loader,
+        }
         result = await _update_workflow_handler(_context=ctx, status="running")
+        parsed = json.loads(result)
+        assert "error" in parsed
+        assert "Only status='completed'" in parsed["error"]
+
+    async def test_returns_error_without_active_workflow(self):
+        from src.skills import GraphEdge, GraphNode, SkillDefinition, SkillGraph
+
+        thread = FakeWorkflowThread()
+        graph = SkillGraph(
+            initial="summarize",
+            nodes={"summarize": GraphNode(name="summarize", directive="Do work")},
+            edges=[GraphEdge(from_node="summarize", to_node="done", label="Done")],
+            happy_path=["summarize"],
+        )
+        skill = SkillDefinition(
+            name="test-skill",
+            description="Test",
+            instructions="# Test",
+            graph=graph,
+            has_graph=True,
+        )
+        loader = FakeSkillLoader(skill)
+        ctx = {
+            "store": None,
+            "thread_id": "t-1",
+            "thread": thread,
+            "skill_loader": loader,
+        }
+
+        result = await _update_workflow_handler(_context=ctx, status="completed")
         parsed = json.loads(result)
         assert "error" in parsed
         assert "No active workflow" in parsed["error"]
 
-    async def test_presents_gate(self):
-        """Agent can present a gate and emit gate_reached SSE event."""
-        from src.skills import StageHistoryEntry, WorkflowState, set_workflow_state
-
-        thread = FakeWorkflowThread()
-        q = thread.subscribe()
-
-        # Set up active workflow
-        state = WorkflowState(
-            skill="standup-summarizer",
-            stage="summarize",
-            workflow_started_at="2026-06-18T00:00:00Z",
-            stage_history=[
-                StageHistoryEntry(
-                    name="summarize",
-                    status="running",
-                    started_at="2026-06-18T00:00:00Z",
-                ),
-            ],
-        )
-        set_workflow_state(thread, state)
-
-        ctx = {"store": None, "thread_id": thread.id, "thread": thread}
-        gate = {
-            "prompt": "Does this look correct?",
-            "options": [
-                {"label": "Looks good", "value": "approve", "next": "publish"},
-                {"label": "Cancel", "value": "cancel", "next": "done"},
-            ],
-        }
-
-        result = await _update_workflow_handler(_context=ctx, gate=gate)
-        parsed = json.loads(result)
-        assert parsed["action"] == "gate_presented"
-
-        # Verify SSE event
-        event = q.get_nowait()
-        assert event["type"] == "gate_reached"
-        assert event["data"]["gate"]["prompt"] == "Does this look correct?"
-
-    async def test_advances_to_new_stage(self):
-        """Agent can advance to a new stage and emit stage_advanced."""
+    async def test_marks_node_completed(self):
+        """Agent can mark current node as completed via the tool."""
         from src.skills import (
-            StageHistoryEntry,
+            GraphEdge,
+            GraphNode,
+            SkillDefinition,
+            SkillGraph,
+            TraversalEntry,
             WorkflowState,
             get_workflow_state,
             set_workflow_state,
         )
 
         thread = FakeWorkflowThread()
+        # Add an assistant message for summary extraction
+        thread.history.append({"role": "assistant", "content": "Here is the summary."})
         q = thread.subscribe()
 
+        # Set up active workflow
         state = WorkflowState(
-            skill="standup-summarizer",
-            stage="summarize",
+            skill="test-skill",
+            node="summarize",
             workflow_started_at="2026-06-18T00:00:00Z",
-            stage_history=[
-                StageHistoryEntry(
-                    name="summarize",
-                    status="running",
+            traversal=[
+                TraversalEntry(
+                    node="summarize",
+                    status="in_progress",
                     started_at="2026-06-18T00:00:00Z",
+                    visit=1,
                 ),
             ],
         )
         set_workflow_state(thread, state)
 
-        ctx = {"store": None, "thread_id": thread.id, "thread": thread}
+        graph = SkillGraph(
+            initial="summarize",
+            nodes={
+                "summarize": GraphNode(name="summarize", directive="Do work"),
+                "publish": GraphNode(name="publish", directive="Publish"),
+            },
+            edges=[
+                GraphEdge(from_node="summarize", to_node="publish", label="Approve"),
+            ],
+            happy_path=["summarize", "publish"],
+        )
+        skill = SkillDefinition(
+            name="test-skill",
+            description="Test",
+            instructions="# Test",
+            graph=graph,
+            has_graph=True,
+        )
+        loader = FakeSkillLoader(skill)
+        ctx = {
+            "store": None,
+            "thread_id": thread.id,
+            "thread": thread,
+            "skill_loader": loader,
+        }
+
         result = await _update_workflow_handler(
-            _context=ctx, stage="publish", summary="Summary complete"
+            _context=ctx, status="completed", summary="Work done"
         )
         parsed = json.loads(result)
-        assert parsed["action"] == "stage_advanced"
-        assert parsed["current_stage"] == "publish"
+        assert parsed["action"] == "node_completed"
+        assert parsed["node"] == "summarize"
+        assert parsed["is_terminal"] is False
+        assert len(parsed["edges"]) == 1
+        assert parsed["edges"][0]["label"] == "Approve"
 
-        # Verify SSE event
-        event = q.get_nowait()
-        assert event["type"] == "stage_advanced"
-        assert event["data"]["from_stage"] == "summarize"
-        assert event["data"]["to_stage"] == "publish"
+        # Verify SSE events were emitted
+        events = []
+        while not q.empty():
+            events.append(q.get_nowait())
+        event_types = [e["type"] for e in events]
+        assert "node_completed" in event_types
+        assert "gate_reached" in event_types
 
         # Verify workflow state updated
         new_state = get_workflow_state(thread)
-        assert new_state.stage == "publish"
-        assert new_state.stage_history[0].status == "completed"
-        assert new_state.stage_history[0].summary == "Summary complete"
-
-    async def test_marks_stage_completed(self):
-        """Agent can mark current stage as completed."""
-        from src.skills import StageHistoryEntry, WorkflowState, set_workflow_state
-
-        thread = FakeWorkflowThread()
-        q = thread.subscribe()
-
-        state = WorkflowState(
-            skill="my-skill",
-            stage="analyze",
-            workflow_started_at="2026-06-18T00:00:00Z",
-            stage_history=[
-                StageHistoryEntry(
-                    name="analyze", status="running", started_at="2026-06-18T00:00:00Z"
-                ),
-            ],
-        )
-        set_workflow_state(thread, state)
-
-        ctx = {"store": None, "thread_id": thread.id, "thread": thread}
-        result = await _update_workflow_handler(
-            _context=ctx, status="completed", summary="Analysis done"
-        )
-        parsed = json.loads(result)
-        assert parsed["action"] == "stage_completed"
-
-        event = q.get_nowait()
-        assert event["type"] == "stage_completed"
-        assert event["data"]["summary"] == "Analysis done"
+        assert new_state.traversal[0].status == "in_review"
+        assert new_state.traversal[0].summary == "Work done"

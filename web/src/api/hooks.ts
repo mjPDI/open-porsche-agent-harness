@@ -121,7 +121,8 @@ export function useDeactivateSkill(threadId: string) {
 export function useCompleteSkill(threadId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: () => api.completeSkill(threadId),
+    mutationFn: (body?: { approved?: boolean; feedback?: string }) =>
+      api.completeSkill(threadId, body),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["workflow", threadId] });
       void qc.invalidateQueries({ queryKey: ["threads", threadId] });

@@ -1,0 +1,41 @@
+# Skill Graph — standup-summarizer
+# Nodes are machine steps (agent executes directive).
+# Edges are transitions (user picks after agent completes a node).
+# "done" is the terminal sentinel — triggers the completion review.
+
+initial: summarize
+
+nodes:
+  summarize:
+    directive: |
+      Summarize the standup transcript.
+      Read the transcript and produce the structured standup summary
+      as described in the skill instructions:
+      - Per-Person Updates
+      - Action Items
+      - Tickets Referenced
+      - Decisions/Announcements
+
+  publish:
+    directive: |
+      Publish the approved summary to Confluence.
+      The user has approved the summary from the previous step.
+
+      Output a publish_confluence action block with:
+      - "space_key": "VPPA"
+      - "parent_id": "448626692"
+      - "title": "Standup — YYYY-MM-DD" (use the date from the transcript filename)
+      - "body": the approved summary converted to HTML storage format
+
+      Include the FULL summary as HTML. Do NOT skip any sections.
+      Use proper HTML tags: <h2>, <h3>, <ul>, <li>, <strong>, <p>.
+
+      After the action block, confirm publication status to the user.
+
+edges:
+  - from: summarize
+    to: publish
+    label: "Approve — publish to Confluence"
+
+  - from: publish
+    to: done

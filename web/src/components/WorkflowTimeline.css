@@ -93,7 +93,17 @@
     box-shadow: 0 0 0 3px rgba(0, 99, 185, 0.2);
 }
 
+.workflow-timeline-dot--in_progress {
+    background: #0063b9;
+    box-shadow: 0 0 0 3px rgba(0, 99, 185, 0.2);
+}
+
 .workflow-timeline-dot--at_gate {
+    background: #e68a00;
+    box-shadow: 0 0 0 3px rgba(230, 138, 0, 0.2);
+}
+
+.workflow-timeline-dot--in_review {
     background: #e68a00;
     box-shadow: 0 0 0 3px rgba(230, 138, 0, 0.2);
 }
@@ -185,7 +195,17 @@
     color: #0063b9;
 }
 
+.workflow-timeline-badge--in_progress {
+    background: rgba(0, 99, 185, 0.1);
+    color: #0063b9;
+}
+
 .workflow-timeline-badge--at_gate {
+    background: rgba(230, 138, 0, 0.1);
+    color: #e68a00;
+}
+
+.workflow-timeline-badge--in_review {
     background: rgba(230, 138, 0, 0.1);
     color: #e68a00;
 }
@@ -200,7 +220,15 @@
         background: rgba(0, 99, 185, 0.2);
         color: #5aabf0;
     }
+    .workflow-timeline-badge--in_progress {
+        background: rgba(0, 99, 185, 0.2);
+        color: #5aabf0;
+    }
     .workflow-timeline-badge--at_gate {
+        background: rgba(230, 138, 0, 0.2);
+        color: #ffb84d;
+    }
+    .workflow-timeline-badge--in_review {
         background: rgba(230, 138, 0, 0.2);
         color: #ffb84d;
     }
@@ -452,4 +480,134 @@
     .workflow-accordion-body {
         border-top-color: #383838;
     }
+}
+
+/* Visit indicator */
+.workflow-timeline-visit {
+    font-size: 11px;
+    font-weight: 400;
+    color: #888;
+}
+
+/* Terminal review section */
+.workflow-timeline-terminal {
+    margin-top: 12px;
+    padding: 12px;
+    border-radius: 8px;
+    background: rgba(1, 133, 47, 0.05);
+    border: 1px solid rgba(1, 133, 47, 0.2);
+}
+
+@media (prefers-color-scheme: dark) {
+    .workflow-timeline-terminal {
+        background: rgba(1, 133, 47, 0.1);
+        border-color: rgba(1, 133, 47, 0.3);
+    }
+}
+
+.workflow-timeline-terminal-prompt {
+    font-size: 13px;
+    font-weight: 600;
+    margin: 0 0 10px 0;
+}
+
+.workflow-timeline-terminal-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.workflow-timeline-terminal-feedback {
+    width: 100%;
+    font-size: 13px;
+    font-family: inherit;
+    border: 1px solid #ddd;
+    border-radius: 6px;
+    padding: 8px;
+    resize: vertical;
+    margin-bottom: 8px;
+}
+
+@media (prefers-color-scheme: dark) {
+    .workflow-timeline-terminal-feedback {
+        background: #1a1a1a;
+        border-color: #444;
+        color: #eee;
+    }
+}
+
+/* Secondary button variant */
+.workflow-timeline-gate-btn--secondary {
+    background: transparent;
+    border: 1px solid #ddd;
+    color: #666;
+}
+
+.workflow-timeline-gate-btn--secondary:hover:not(:disabled) {
+    background: rgba(0, 0, 0, 0.04);
+    border-color: #bbb;
+}
+
+@media (prefers-color-scheme: dark) {
+    .workflow-timeline-gate-btn--secondary {
+        border-color: #444;
+        color: #aaa;
+    }
+    .workflow-timeline-gate-btn--secondary:hover:not(:disabled) {
+        background: rgba(255, 255, 255, 0.05);
+        border-color: #666;
+    }
+}
+
+/* Completion result in accordion */
+.workflow-accordion-result {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid #e8e8e8;
+}
+
+@media (prefers-color-scheme: dark) {
+    .workflow-accordion-result {
+        border-top-color: #383838;
+    }
+}
+
+.workflow-accordion-result-label {
+    font-size: 12px;
+    font-weight: 600;
+    margin: 0;
+}
+
+.workflow-accordion-result-label--ok {
+    color: #01852f;
+}
+
+.workflow-accordion-result-label--issues {
+    color: #e68a00;
+}
+
+@media (prefers-color-scheme: dark) {
+    .workflow-accordion-result-label--ok {
+        color: #4caf50;
+    }
+    .workflow-accordion-result-label--issues {
+        color: #ffb84d;
+    }
+}
+
+.workflow-accordion-result-feedback {
+    font-size: 12px;
+    color: #666;
+    margin: 4px 0 0 0;
+    font-style: italic;
+}
+
+@media (prefers-color-scheme: dark) {
+    .workflow-accordion-result-feedback {
+        color: #999;
+    }
+}
+
+.workflow-accordion-status--completed_with_issues {
+    color: #e68a00;
 }

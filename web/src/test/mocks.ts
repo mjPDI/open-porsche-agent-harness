@@ -6,9 +6,8 @@ import type {
   ThreadMessage,
   DisplayMessage,
   WorkflowResponse,
-  StageDetail,
-  GateOption,
-  GateInfo,
+  TraversalEntry,
+  EdgeOption,
   SkillSummary,
   SkillDetail,
   ContextItemSummary,
@@ -102,55 +101,26 @@ export function mockThreadResponse(
   };
 }
 
-// ── Gate ─────────────────────────────────────────────────────────────────────
+// ── Workflow (graph-based) ──────────────────────────────────────────────────
 
-export function mockGateOption(overrides?: Partial<GateOption>): GateOption {
+export function mockEdgeOption(overrides?: Partial<EdgeOption>): EdgeOption {
   return {
-    label: "Approve",
-    value: "approve",
-    next: "done",
-    requires_input: false,
+    label: "Approve — publish to Confluence",
+    to: "publish",
     ...overrides,
   };
 }
 
-export function mockGateInfo(overrides?: Partial<GateInfo>): GateInfo {
+export function mockTraversalEntry(
+  overrides?: Partial<TraversalEntry>,
+): TraversalEntry {
   return {
-    prompt: "Please review the summary and choose an action.",
-    options: [
-      mockGateOption({
-        label: "Approve",
-        value: "approve",
-        next: "done",
-        requires_input: false,
-      }),
-      mockGateOption({
-        label: "Request changes",
-        value: "request_changes",
-        next: "publish",
-        requires_input: true,
-      }),
-      mockGateOption({
-        label: "Reject",
-        value: "reject",
-        next: "done",
-        requires_input: false,
-      }),
-    ],
-    ...overrides,
-  };
-}
-
-// ── Workflow ─────────────────────────────────────────────────────────────────
-
-export function mockStage(overrides?: Partial<StageDetail>): StageDetail {
-  return {
-    name: "summarize",
+    node: "summarize",
     status: "pending",
-    started_at: null,
-    completed_at: null,
-    summary: null,
-    gate: null,
+    started_at: undefined,
+    completed_at: undefined,
+    summary: undefined,
+    visit: 1,
     ...overrides,
   };
 }
@@ -161,35 +131,19 @@ export function mockWorkflow(
   return {
     active: true,
     skill: "standup-summarizer",
-    stage: "publish",
-    stage_index: 1,
+    current_node: "summarize",
+    happy_path: ["summarize", "publish"],
     started_at: iso(-30),
-    stages: [
-      mockStage({
-        name: "summarize",
-        status: "completed",
+    traversal: [
+      mockTraversalEntry({
+        node: "summarize",
+        status: "in_progress",
         started_at: iso(-30),
-        completed_at: iso(-20),
-        summary: "Meeting summary generated.",
-        gate: null,
-      }),
-      mockStage({
-        name: "publish",
-        status: "at_gate",
-        started_at: iso(-20),
-        completed_at: null,
-        summary: null,
-        gate: mockGateInfo(),
-      }),
-      mockStage({
-        name: "done",
-        status: "pending",
-        started_at: null,
-        completed_at: null,
-        summary: null,
-        gate: null,
+        visit: 1,
       }),
     ],
+    edges: [],
+    is_terminal: false,
     recent_runs: [],
     ...overrides,
   };
@@ -198,11 +152,10 @@ export function mockWorkflow(
 export function mockInactiveWorkflow(): WorkflowResponse {
   return {
     active: false,
-    skill: null,
-    stage: null,
-    stage_index: null,
-    started_at: null,
-    stages: [],
+    happy_path: [],
+    traversal: [],
+    edges: [],
+    is_terminal: false,
     recent_runs: [],
   };
 }

@@ -1,6 +1,6 @@
 # Open Porsche — Architecture
 
-**Last updated:** 2026-06-11
+**Last updated:** 2026-06-18
 
 ---
 
@@ -22,13 +22,13 @@ graph TD
         RL[Agent Runloop]:::accent5
         LLM[LiteLLM / Copilot API]:::accent6
         ST[SQLite Store]:::accent7
-        SK[Skill Router]:::accent0
+        SK[Skill Graph Engine]:::accent0
     end
 
     subgraph Communication Channels
         SL[Slack Socket Mode]:::accent1
         OAPI[OpenAI-Compatible API]:::accent2
-        HTTP[REST API /threads]:::accent3
+        HTTP[REST API + Web UI]:::accent3
     end
 
     subgraph External Tools via MCP
@@ -95,7 +95,7 @@ flowchart TD
         W[Webhooks /hooks/source]:::accent0
         S[Slack Socket Mode]:::accent1
         O[OpenAI API /v1/chat]:::accent2
-        R[REST /threads]:::accent3
+        R[REST /threads + Web UI]:::accent3
     end
 
     subgraph Core
@@ -120,6 +120,12 @@ flowchart TD
         AT[Atlassian MCP]:::accent5
     end
 
+    subgraph Skill Engine
+        SG[Skill Graph]:::accent6
+        WF[Workflow State]:::accent7
+        SSE[SSE Events]:::accent0
+    end
+
     W --> TM
     S --> TM
     O --> TM
@@ -136,6 +142,10 @@ flowchart TD
     RL --> ST
     RL --> MCP
     MCP --> AT
+
+    RL --> SG
+    SG --> WF
+    WF --> SSE
 ```
 
 #### Core Components
@@ -146,66 +156,191 @@ flowchart TD
 | **Thread Manager** | `src/thread.py` | Thread lifecycle, routing, creation, restoration from SQLite |
 | **Agent Runloop** | `src/agent_runloop.py` | LLM invocation loop with soft/hard limits (20/25 steps), approval gates |
 | **Event System** | `src/events.py` | 5 event types: MESSAGE, CRON_RESULT, ERROR, SYSTEM_ALERT, APPROVAL |
-| **Routes** | `src/routes.py` | REST CRUD for threads + webhook ingress |
+| **Routes** | `src/routes.py` | REST CRUD for threads, workflow endpoints, webhook ingress |
 | **OpenAI Compat** | `src/openai_compat.py` | `/v1/chat/completions` bridge for chat UIs (Open WebUI, etc.) |
 | **MCP Registry** | `src/mcp_registry.py` | Manages MCP server connections, tool discovery, call routing |
-| **SQLite Store** | `src/store.py` | Append-only message log, thread persistence, WAL mode |
+| **SQLite Store** | `src/store.py` | Append-only message log, thread persistence, skill runs, context catalog, WAL mode |
 | **Config** | `src/config.py` | YAML + env var overrides, validated via Pydantic |
 | **Prompts** | `src/prompts.py` | System prompts per event type |
 | **Slack Adapter** | `src/communication_channels/slack_adapter.py` | Socket Mode inbound, WebClient outbound |
 
 ---
 
-### 3. Skill System
+### 3. Skill Graph System
 
-Skills are declarative instruction sets (Markdown files) that define domain-specific agent behaviors. They are **not code** — they are structured prompts that the agent follows when handling specific types of work.
+Skills are declarative instruction sets with explicit graph definitions. The harness interprets the graph, the agent executes machine nodes, and the user makes decisions at edge transitions.
 
 ```mermaid
 flowchart TD
-    MSG[Incoming Message]:::accent0 --> ROUTE{Skill Router}:::accent1
-    ROUTE -->|standup detected| SS[standup-summarizer]:::accent2
-    ROUTE -->|ticket update| TU[ticket-updater]:::accent3
-    ROUTE -->|full meeting| WO[workflow-orchestrator]:::accent4
-    ROUTE -->|general question| QA[general-qa]:::accent5
+    subgraph Skill Definition
+        MD[SKILL.md - instructions]:::accent0
+        GY[graph.yml - nodes + edges]:::accent1
+    end
 
-    WO --> SS2[standup-summarizer]:::accent2
-    WO --> CTP[confluence-transcript-publisher]:::accent6
-    WO --> TCB[ticket-context-bundler]:::accent7
-    WO --> GR[guidelines-resolver]:::accent0
-    WO --> AC[adr-checker]:::accent1
-    WO --> AD[adr-drafter]:::accent2
+    subgraph Graph Engine
+        SL[SkillLoader]:::accent2
+        SG[SkillGraph model]:::accent3
+        HP[Happy Path computation]:::accent4
+    end
+
+    subgraph Workflow Runtime
+        WS[WorkflowState]:::accent5
+        TE[Traversal entries]:::accent6
+        MN[mark_node_complete]:::accent7
+        TV[traverse_edge]:::accent0
+    end
+
+    subgraph UI
+        TL[WorkflowTimeline]:::accent1
+        TR2[Terminal Review]:::accent2
+        SSE[SSE Events]:::accent3
+    end
+
+    MD --> SL
+    GY --> SL
+    SL --> SG
+    SG --> HP
+
+    SG --> WS
+    WS --> TE
+    MN --> WS
+    TV --> WS
+
+    WS --> SSE
+    SSE --> TL
+    SSE --> TR2
 ```
+
+#### The Graph Model
+
+The graph is the program. The harness is the interpreter. The agent is a worker. The user is the decision-maker.
+
+```mermaid
+flowchart TD
+    subgraph graph.yml
+        N1[Node: machine step]:::accent0
+        N2[Node: machine step]:::accent1
+        E1[Edge: labeled transition]:::accent2
+        DONE((done)):::accent3
+    end
+
+    subgraph Execution
+        IP[in_progress - agent working]:::accent4
+        IR[in_review - user deciding]:::accent5
+        C[completed - edge traversed]:::accent6
+    end
+
+    N1 -->|agent marks complete| IP
+    IP -->|system presents edges| IR
+    IR -->|user picks edge| E1
+    E1 -->|graph advances| N2
+    N2 -->|agent marks complete| IP
+    IR -->|user chats for revision| IP
+    E1 -->|to done| DONE
+    DONE -->|terminal review| C
+```
+
+#### Lifecycle of a Skill Run
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant H as Harness
+    participant A as Agent
+    participant UI as Timeline UI
+
+    U->>H: /standup-summarizer
+    H->>H: Load graph.yml, create SkillRun
+    H->>UI: skill_activated SSE
+    H->>A: Inject node directive
+    A->>A: Execute summarize work
+    A->>H: update_workflow(status=completed)
+    H->>UI: node_completed + gate_reached SSE
+    UI->>U: Show edge options
+    U->>H: Pick edge: Approve
+    H->>H: traverse_edge -> publish node
+    H->>UI: node_advanced SSE
+    H->>A: Inject publish directive
+    A->>A: Execute publish work
+    A->>H: update_workflow(status=completed)
+    H->>UI: terminal_review SSE
+    UI->>U: Show completion gate
+    U->>H: Yes, looks good
+    H->>H: complete_skill(approved=true)
+    H->>UI: skill_completed SSE
+```
+
+#### Node Statuses
+
+| Status | Meaning | Visual |
+|--------|---------|--------|
+| `pending` | Not yet reached in traversal | ○ hollow dot |
+| `in_progress` | Agent is actively working | ● spinner |
+| `in_review` | Agent done, user deciding | ◌ gate options visible |
+| `completed` | User approved, edge traversed | ✓ checkmark |
+
+#### Graph YAML Structure
+
+```yaml
+# graph.yml — defines the skill as a directed graph
+initial: summarize
+
+nodes:
+  summarize:
+    directive: |
+      Do the work described here...
+      Call update_workflow(status="completed") when done.
+
+  publish:
+    directive: |
+      Do the next step...
+      Call update_workflow(status="completed") when done.
+
+edges:
+  - from: summarize
+    to: publish
+    label: "Approve — publish to Confluence"
+
+  - from: publish
+    to: done
+```
+
+- **Nodes** = machine steps (agent executes the directive)
+- **Edges** = labeled transitions (user picks after agent completes)
+- **`done`** = terminal sentinel (triggers completion review)
+- **Revision** = user chats with agent while staying on current node (no graph movement)
+- **Cancel** = persistent UI button (not a graph edge), always available
 
 #### Skills Inventory
 
-| Skill | Purpose | Triggers |
-|-------|---------|----------|
-| **workflow-orchestrator** | Full end-to-end pipeline: transcript → summary → Jira updates → work briefs | "process transcript", "run workflow" |
-| **standup-summarizer** | Summarize standup transcript, publish to Confluence | "summarize standup", "publish standup" |
-| **confluence-transcript-publisher** | Match transcript against Jira tickets, propose description updates | Orchestrator stage 3 |
-| **ticket-updater** | Update Jira tickets from standup progress/blockers (no ticket ID required) | "blocked on X", "finished Y", "in progress" |
-| **ticket-context-bundler** | Assemble full work brief for a ticket (Jira + Confluence + transcript) | Orchestrator stage 4, "start working on VPPA-123" |
-| **guidelines-resolver** | Fetch applicable team guidelines from Confluence page tree | Before any work begins |
-| **adr-checker** | Check if existing ADRs govern a decision, flag if new ADR needed | API changes, new services, tech selection |
-| **adr-drafter** | Draft new ADR or amend existing, publish to Confluence after approval | When adr-checker flags "new ADR required" |
-| **jira-user-story-template-creator** | Create Jira stories using PMT Confluence template | "create a story for X" |
-| **template-resolver** | Find and retrieve ticket templates from Confluence | "find template for X" |
-| **confluence-sync** | Sync labeled Confluence pages to local markdown | "sync confluence", "update docs" |
+| Skill | Graph | Purpose |
+|-------|-------|---------|
+| **standup-summarizer** | ✅ 2 nodes | Summarize transcript → publish to Confluence |
+| **ticket-updater** | ✅ 1 node | Update Jira tickets from user instructions |
+| **workflow-orchestrator** | 📋 stages.yaml | Full pipeline: transcript → summary → tickets → briefs → ADR |
+| **confluence-transcript-publisher** | — | Match transcript against Jira tickets |
+| **ticket-context-bundler** | — | Assemble work brief for a ticket |
+| **guidelines-resolver** | — | Fetch team guidelines from Confluence |
+| **adr-checker** | — | Check if ADR needed |
+| **adr-drafter** | — | Draft new ADR |
+| **jira-user-story-template-creator** | — | Create Jira stories from template |
+| **template-resolver** | — | Find ticket templates |
+| **confluence-sync** | — | Sync labeled Confluence pages to local markdown |
 
 #### Skill File Structure
 
 ```
-.agents/skills/
-├── workflow-orchestrator/
-│   ├── SKILL.md          # Full instructions, gates, guardrails
-│   └── stages.yaml       # Stage definitions with gates and transitions
+agent_skills/
 ├── standup-summarizer/
-│   ├── SKILL.md
-│   └── stages.yaml
+│   ├── SKILL.md          # Full instructions, guardrails
+│   ├── graph.yml         # Node/edge graph definition
+│   └── stages.yaml       # Legacy (being migrated)
 ├── ticket-updater/
-│   └── SKILL.md
-├── adr-checker/
-│   └── SKILL.md
+│   ├── SKILL.md
+│   └── graph.yml
+├── workflow-orchestrator/
+│   ├── SKILL.md
+│   └── stages.yaml       # Complex multi-stage (migration planned)
 └── ... (11 skills total)
 ```
 
@@ -239,6 +374,62 @@ sequenceDiagram
 
 ---
 
+## Web UI Architecture
+
+The harness includes a React-based web UI served from the same FastAPI process.
+
+```mermaid
+flowchart TD
+    subgraph Web UI - React + Vite
+        TP[ThreadDetailPage]:::accent0
+        CH[ChatHistory]:::accent1
+        MI[MessageInput + SlashCommands]:::accent2
+        WT[WorkflowTimeline]:::accent3
+        CT[ContextBrowser]:::accent4
+    end
+
+    subgraph API Layer
+        HC[client.ts - fetch wrapper]:::accent5
+        HK[hooks.ts - React Query]:::accent6
+        SS[useThreadStream - SSE]:::accent7
+    end
+
+    subgraph SSE Events
+        SA[skill_activated]:::accent0
+        NC[node_completed]:::accent1
+        GR[gate_reached]:::accent2
+        NA[node_advanced]:::accent3
+        TR2[terminal_review]:::accent4
+        SC[skill_completed]:::accent5
+    end
+
+    TP --> CH
+    TP --> MI
+    TP --> WT
+    TP --> CT
+
+    CH --> SS
+    WT --> SS
+    MI --> HC
+
+    SS --> SA
+    SS --> NC
+    SS --> GR
+    SS --> NA
+    SS --> TR2
+    SS --> SC
+```
+
+### Key UI Patterns
+
+- **SSE-driven** — All workflow state updates arrive via Server-Sent Events. No polling.
+- **Slash commands** — Type `/skill-name` in the message input to activate a skill with typeahead.
+- **Workflow Timeline** — Sidebar component showing the traversal trace with edge options at review checkpoints.
+- **Terminal Review** — Completion gate: "Did this complete with the results you wanted?" Yes / No + feedback.
+- **Context Browser** — Per-message context attachment from the context catalog.
+
+---
+
 ## Inaugural Use Case: Meeting → Jira Tickets
 
 This is the primary integration path between the two repos:
@@ -259,15 +450,13 @@ flowchart TD
     J --> K[ticket-updater for blockers]:::accent2
 
     H -->|Full Meeting| L[workflow-orchestrator]:::accent3
-    L --> M[Gate 1: Review Summary]:::accent4
-    M --> N[Publish to Confluence]:::accent5
-    N --> O[Match to Jira Tickets]:::accent6
-    O --> P[Gate 2: Approve Updates]:::accent7
-    P --> Q[Assemble Work Briefs]:::accent0
-    Q --> R[Gate 3: Review Brief]:::accent1
-    R --> S[ADR Check]:::accent2
-    S --> T[Gate 4: ADR Gate if needed]:::accent3
-    T --> U[Ready for Work]:::accent4
+    L --> M[Node 1: Summarize + Review]:::accent4
+    M --> N[Node 2: Publish to Confluence]:::accent5
+    N --> O[Node 3: Match to Jira Tickets]:::accent6
+    O --> P[Node 4: Assemble Work Briefs]:::accent7
+    P --> Q[Node 5: ADR Check]:::accent0
+    Q --> R[Terminal Review]:::accent1
+    R --> S[Done]:::accent2
 ```
 
 ---
@@ -281,22 +470,24 @@ flowchart LR
         S2[Webhook POST]:::accent1
         S3[REST API call]:::accent2
         S4[OpenAI chat UI]:::accent3
+        S5[Web UI]:::accent4
     end
 
     subgraph Channel Adapter
-        SA[SlackAdapter]:::accent4
-        HA[HTTP routes]:::accent5
-        OA[OpenAI compat]:::accent6
+        SA[SlackAdapter]:::accent5
+        HA[HTTP routes]:::accent6
+        OA[OpenAI compat]:::accent7
     end
 
     subgraph ThreadManager
-        TM[Thread Registry]:::accent7
+        TM[Thread Registry]:::accent0
     end
 
     S1 --> SA --> TM
     S2 --> HA --> TM
     S3 --> HA --> TM
     S4 --> OA --> TM
+    S5 --> HA --> TM
 ```
 
 Each thread is **channel-locked** — stamped with its origin channel type (`SLACK`, `HTTP_API`, `OPENAI_COMPAT`) to prevent cross-channel confusion.
@@ -310,19 +501,27 @@ flowchart TD
     RL[Agent Runloop]:::accent0 --> TC{Tool Call?}:::accent1
 
     TC -->|name has __| MCP[MCP Registry]:::accent2
-    TC -->|plain name| ST[Static Tools]:::accent3
+    TC -->|update_workflow| WF[Workflow Handler]:::accent3
+    TC -->|search/attach_context| CTX[Context Handler]:::accent4
+    TC -->|plain name| ST[Static Tools]:::accent5
 
-    MCP --> PARSE[Parse server__tool]:::accent4
-    PARSE --> CALL[call_tool on server]:::accent5
-    CALL --> AT[Atlassian MCP]:::accent6
-    CALL --> GH[GitHub MCP]:::accent7
-    CALL --> OTHER[... other MCP]:::accent0
+    MCP --> PARSE[Parse server__tool]:::accent6
+    PARSE --> CALL[call_tool on server]:::accent7
+    CALL --> AT[Atlassian MCP]:::accent0
+    CALL --> GH[GitHub MCP]:::accent1
+    CALL --> OTHER[... other MCP]:::accent2
 
-    AT --> JIRA[Jira API]:::accent1
-    AT --> CONF[Confluence API]:::accent2
+    AT --> JIRA[Jira API]:::accent3
+    AT --> CONF[Confluence API]:::accent4
 ```
 
-Tool names use `server__tool` convention (double underscore). The runloop parses this to route to the correct MCP server.
+### Static Tools (built-in)
+
+| Tool | Purpose |
+|------|---------|
+| `search_context` | Search the context catalog (FTS5) |
+| `attach_context` | Attach context items to current thread |
+| `update_workflow` | Signal node completion (status="completed" only) |
 
 ---
 
@@ -344,12 +543,32 @@ erDiagram
         text content
         text timestamp
     }
+    SKILL_RUNS {
+        text id PK
+        text thread_id FK
+        text skill
+        text status
+        text stages
+        text started_at
+        text completed_at
+        text feedback
+    }
+    CONTEXT_ITEMS {
+        text id PK
+        text label
+        text kind
+        text content
+        text group_id FK
+    }
     THREADS ||--o{ MESSAGES : contains
+    THREADS ||--o{ SKILL_RUNS : has
 ```
 
 - **SQLite** with WAL mode for concurrent reads
 - **Append-only** message log
 - **Thread restoration** on restart — `ThreadManager.restore_threads()` rebuilds from SQLite
+- **Skill run history** — persists traversal, status, feedback for completed/cancelled runs
+- **Context catalog** — FTS5-indexed items with groups, attached per-thread
 
 ---
 
@@ -373,29 +592,31 @@ Three approval levels per tool:
 
 ---
 
-## Current State vs. Plan
+## Current State
 
 | Area | Status | Notes |
 |------|--------|-------|
 | Core agent loop | ✅ Built | Thread management, event system, runloop |
-| SQLite persistence | ✅ Built | Threads + messages, WAL mode, restoration |
+| SQLite persistence | ✅ Built | Threads, messages, skill runs, context catalog |
 | Slack adapter | ✅ Built | Socket Mode, bidirectional thread mapping |
 | OpenAI-compatible API | ✅ Built | `/v1/chat/completions` stateless + opt-in threaded mode |
 | Webhook ingress | ✅ Built | `POST /hooks/{source}` |
 | MCP Registry | ✅ Built | Dynamic tool discovery, call routing |
 | Atlassian MCP | ✅ Configured | Jira + Confluence via `mcp-atlassian` |
-| Skills (11 total) | ✅ Imported | From onedrive-transcriber repo |
+| Skills (11 total) | ✅ Loaded | 2 with graph.yml, rest legacy stages.yaml or single-shot |
 | Copilot API proxy | ✅ Built | Node.js subprocess, model auto-selection |
-| Workflow stage machine | ✅ Built | `src/skills.py` — SkillLoader, stage state, advance_stage, build_skill_prompt |
-| Workflow API | ✅ Built | GET /workflow, POST /gate, POST/DELETE /skill |
-| Skill-aware drain queue | ✅ Built | `_drain_queue` injects skill prompts, updates stage status |
-| 331 tests | ✅ Passing | Unit + integration + E2E, 0 warnings |
-| Streaming responses | ⏳ Deferred | `stream` field accepted but not implemented; tackle after UI |
+| Skill graph engine | ✅ Built | `graph.yml` parsing, `SkillGraph`, `mark_node_complete`, `traverse_edge` |
+| Workflow API | ✅ Built | GET /workflow, POST /advance, POST /skill/complete, DELETE /skill |
+| SSE events | ✅ Built | 7 workflow events, streaming assistant deltas, tool status |
+| Web UI | ✅ Built | React + Vite, ChatHistory, WorkflowTimeline, SlashCommands, ContextBrowser |
+| Slash commands | ✅ Built | `/skill-name` detection + typeahead in message input |
+| Context catalog | ✅ Built | FTS5 search, groups, per-message attachment, agent tools |
+| Per-message context | ✅ Built | Context items attached to messages, injected ephemerally |
+| Terminal review | ✅ Built | Yes/No + feedback on skill completion |
+| 449 tests | ✅ Passing | 330 backend + 119 UI, 0 TypeScript errors |
+| Graph migration | 🚧 In progress | 2/11 skills migrated to graph.yml |
 | Implicit skill routing | 🚧 Phase 2 | Classify chat messages → auto-activate skills |
-| WebSocket push | 🚧 Phase 2 | Real-time stage updates (currently polling) |
-| Web UI | 🚧 Next | React + Vite + Tailwind under `/web` |
 | Transcriber → harness hook | 🚧 Not started | Transcriber needs to POST to harness on completion |
-| Context window management | 🚧 Not started | 3-layer system planned |
 
 ---
 
@@ -442,14 +663,22 @@ graph TD
 
 ## Key Design Decisions
 
-1. **Skills are declarative, not code** — Portable Markdown instructions, not Python modules. Same skills work across different harness implementations (on-prem, server, Zed agent).
+1. **Skills are graph-based, not code** — Portable YAML graphs + Markdown instructions, not Python modules. The graph defines the program; the harness interprets it; the agent is a worker at each node.
 
-2. **MCP for all external tools** — No custom adapter classes. Every integration is an MCP server, making tools pluggable without code changes.
+2. **The harness is the interpreter** — The graph is the program. The agent executes directives at machine nodes. The user makes decisions at edges. The timeline is the execution trace.
 
-3. **Channel-locked threads** — Threads are stamped with their origin channel. Prevents a Slack conversation from accidentally being continued via the REST API.
+3. **Single-authority workflow state** — Only the agent can mark a node complete (via `update_workflow` tool). Only the user can traverse edges. The backend never auto-advances or auto-completes. This eliminates the dual-authority bugs of the previous model.
 
-4. **Two-tier invocation limits** — Soft limit (20 steps) nudges the agent to wrap up; hard limit (25 steps) is an unconditional kill switch. Prevents runaway loops.
+4. **MCP for all external tools** — No custom adapter classes. Every integration is an MCP server, making tools pluggable without code changes.
 
-5. **Approval as a first-class event type** — Not bolted on. Approval is an event type in the same system as messages, errors, and alerts.
+5. **Channel-locked threads** — Threads are stamped with their origin channel. Prevents a Slack conversation from accidentally being continued via the REST API.
 
-6. **Transcriber is a separate tool** — Runs independently, communicates via webhook. Keeps the harness focused on orchestration, not media processing.
+6. **Two-tier invocation limits** — Soft limit (20 steps) nudges the agent to wrap up; hard limit (25 steps) is an unconditional kill switch. Prevents runaway loops.
+
+7. **SSE-driven UI** — All workflow state changes propagate via Server-Sent Events. No polling. The frontend is always in sync with backend state.
+
+8. **Terminal review on every skill** — Skills don't just auto-complete. The user always confirms the result, with an option to leave feedback that's persisted for review.
+
+9. **Revision through chat, not graph edges** — When the user isn't satisfied, they chat with the agent while the graph stays put. No special "revise" nodes polluting the graph structure.
+
+10. **Transcriber is a separate tool** — Runs independently, communicates via webhook. Keeps the harness focused on orchestration, not media processing.
